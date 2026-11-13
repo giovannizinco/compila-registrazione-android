@@ -50,6 +50,8 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.btnFill).setOnClickListener { compila() }
         findViewById<Button>(R.id.btnImport).setOnClickListener { importaDallaPagina() }
+        // Tenendo premuto ⚡ si apre il registro dei problemi
+        findViewById<Button>(R.id.btnFill).setOnLongClickListener { mostraDiagnostica(); true }
 
         web.loadUrl(savedInstanceState?.getString("url") ?: homePage)
     }
@@ -96,6 +98,20 @@ class MainActivity : AppCompatActivity() {
                 view.postDelayed({ injectEngine() }, 600)
             }
 
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if (request.isForMainFrame) {
+                    val msg = "caricamento fallito: ${error.description} (${request.url})"
+                    Diagnostica.aggiungi(this@MainActivity, msg)
+                    Toast.makeText(this@MainActivity, "⚠ ${error.description}", Toast.LENGTH_LONG).show()
+                }
+            }
+
+            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+                if (request.isForMainFrame) {
+                    Diagnostica.aggiungi(this@MainActivity, "errore ${response.statusCode} su ${request.url}")
+                }
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val u = request.url.toString()
                 // Schemi non web (banca, app esterne): li passa al sistema
@@ -116,6 +132,9 @@ class MainActivity : AppCompatActivity() {
 
             override fun onConsoleMessage(cm: ConsoleMessage): Boolean {
                 android.util.Log.d("CompilaReg", "${cm.message()} (${cm.lineNumber()})")
+                if (cm.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                    Diagnostica.aggiungi(this@MainActivity, "pagina: ${cm.message()}")
+                }
                 return true
             }
 
@@ -168,6 +187,21 @@ class MainActivity : AppCompatActivity() {
         web.evaluateJavascript("!!(window.chrome && window.chrome.__crShim)") { res ->
             if (res == "true") vai() else { injectEngine(); web.postDelayed({ vai() }, 800) }
         }
+    }
+
+    /** Registro dei problemi: errori della pagina, della rete e del motore. */
+    private fun mostraDiagnostica() {
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Diagnostica")
+            .setMessage(Diagnostica.testo())
+            .setPositiveButton("Chiudi", null)
+            .setNeutralButton("Svuota") { _, _ -> Diagnostica.svuota(this) }
+            .setNegativeButton("Copia") { _, _ ->
+                val cb = getSystemService(android.content.ClipboardManager::class.java)
+                cb?.setPrimaryClip(android.content.ClipData.newPlainText("diagnostica", Diagnostica.testo()))
+                Toast.makeText(this, "Copiato", Toast.LENGTH_SHORT).show()
+            }
+            .show()
     }
 
     private fun asset(name: String): String = try {

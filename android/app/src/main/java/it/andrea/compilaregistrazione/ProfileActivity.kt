@@ -48,10 +48,9 @@ class ProfileActivity : AppCompatActivity() {
                       var m = document.querySelector('meta[name=viewport]');
                       if (!m) { m = document.createElement('meta'); m.name='viewport'; document.head.appendChild(m); }
                       m.content = 'width=device-width, initial-scale=1';
+                      document.documentElement.classList.add('mobile');  // attiva lo stile da telefono
                       var s = document.createElement('style');
-                      s.textContent = 'body{width:auto!important;max-width:100%!important}' +
-                                      '#fill,#import{display:none!important}' +
-                                      'input,select,textarea{font-size:16px!important}';
+                      s.textContent = '#fill,#import{display:none!important}';
                       document.head.appendChild(s);
                       if (window.__crReload) window.__crReload();   // rilegge il profilo dal ponte nativo
                     })();

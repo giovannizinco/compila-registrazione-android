@@ -252,6 +252,34 @@ function readAsDataURL(file) {
   });
 }
 
+/**
+ * Le foto fatte col telefono pesano 3-8 MB: troppo per l'archivio e spesso rifiutate dai siti,
+ * che quasi sempre accettano al massimo 2-4 MB. Le rimpiccioliamo mantenendo la leggibilità
+ * (lato lungo 1600 px, JPEG di buona qualità): una carta d'identità resta perfettamente leggibile.
+ */
+const DOC_LATO_MAX = 1600;
+async function comprimiImmagine(file) {
+  if (!/^image\//.test(file.type || '')) return null;      // PDF e altro restano com'è
+  const dataUrl = await readAsDataURL(file);
+  if (file.size < 400 * 1024) return { dataUrl, type: file.type, size: file.size, name: file.name };
+  try {
+    const img = await new Promise((res, rej) => {
+      const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = dataUrl;
+    });
+    const scala = Math.min(1, DOC_LATO_MAX / Math.max(img.width, img.height));
+    const w = Math.round(img.width * scala), h = Math.round(img.height * scala);
+    const cv = document.createElement('canvas');
+    cv.width = w; cv.height = h;
+    cv.getContext('2d').drawImage(img, 0, 0, w, h);
+    let out = cv.toDataURL('image/jpeg', 0.85);
+    if (out.length > 2.5 * 1024 * 1024) out = cv.toDataURL('image/jpeg', 0.7);
+    const nome = (file.name || 'documento').replace(/\.[^.]+$/, '') + '.jpg';
+    return { dataUrl: out, type: 'image/jpeg', size: Math.round(out.length * 0.75), name: nome };
+  } catch (_) {
+    return { dataUrl, type: file.type, size: file.size, name: file.name };
+  }
+}
+
 function renderDocInfo(side, doc) {
   const box = $(side === 'fronte' ? 'docFronteInfo' : 'docRetroInfo');
   box.innerHTML = '';
@@ -275,15 +303,35 @@ function renderDocInfo(side, doc) {
 async function onDocChosen(side, input) {
   const file = input.files?.[0];
   if (!file) return;
-  if (file.size > MAX_DOC_BYTES) { showStatus('File troppo grande (max 5 MB)', 'err'); input.value = ''; return; }
-  const dataUrl = await readAsDataURL(file);
-  const res = await chrome.storage.local.get(DOCS_KEY);
-  const docs = res[DOCS_KEY] || {};
-  docs[side] = { name: file.name, type: file.type || 'application/octet-stream', size: file.size, dataUrl };
-  await chrome.storage.local.set({ [DOCS_KEY]: docs });
-  renderDocInfo(side, docs[side]);
-  showStatus(`${side === 'fronte' ? 'Fronte' : 'Retro'} salvato ✔`);
-  input.value = '';
+  const etichetta = side === 'fronte' ? 'Fronte' : 'Retro';
+  showStatus(`${etichetta}: sto salvando…`);
+  try {
+    const ridotto = await comprimiImmagine(file);
+    const doc = ridotto || {
+      name: file.name, type: file.type || 'application/octet-stream',
+      size: file.size, dataUrl: await readAsDataURL(file)
+    };
+    if (doc.dataUrl.length > MAX_DOC_BYTES) {
+      showStatus('File troppo grande anche dopo la riduzione (max 5 MB)', 'err');
+      input.value = ''; return;
+    }
+    const res = await chrome.storage.local.get(DOCS_KEY);
+    const docs = res[DOCS_KEY] || {};
+    docs[side] = doc;
+    await chrome.storage.local.set({ [DOCS_KEY]: docs });
+    // Rilettura di controllo: sul telefono il salvataggio passa dal ponte nativo e può fallire in silenzio
+    const verifica = await chrome.storage.local.get(DOCS_KEY);
+    if (!verifica[DOCS_KEY] || !verifica[DOCS_KEY][side]) {
+      showStatus('Salvataggio non riuscito: immagine troppo pesante', 'err');
+      return;
+    }
+    renderDocInfo(side, doc);
+    showStatus(`${etichetta} salvato ✔ (${Math.round(doc.size / 1024)} KB)`);
+  } catch (e) {
+    showStatus('Errore nel salvataggio: ' + (e && e.message ? e.message : e), 'err');
+  } finally {
+    input.value = '';
+  }
 }
 
 async function loadDocs() {
@@ -389,9 +437,10 @@ function showPasteBox(prefill = '', readOnly = false) {
   const box = document.createElement('div');
   box.id = 'pasteBox';
   box.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:9999;padding:12px';
+  const piccolo = window.innerWidth <= 640 || document.documentElement.classList.contains('mobile');
   box.innerHTML = `<div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:12px;width:100%;max-width:420px">
       <div style="font-size:13px;margin-bottom:6px">${readOnly ? 'Copia questo testo e incollalo sull\'altro dispositivo:' : 'Incolla qui il testo copiato dall\'altro dispositivo:'}</div>
-      <textarea id="pasteArea" style="width:100%;height:160px;font-family:monospace;font-size:11px"></textarea>
+      <textarea id="pasteArea" style="width:100%;height:${piccolo ? '40vh' : '160px'};font-family:monospace;font-size:${piccolo ? '14px' : '11px'}"></textarea>
       <div style="display:flex;gap:8px;margin-top:8px;justify-content:flex-end">
         <button type="button" id="pasteCancel" class="secondary">Chiudi</button>
         ${readOnly ? '' : '<button type="button" id="pasteOk">Importa</button>'}

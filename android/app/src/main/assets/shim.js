@@ -11,8 +11,31 @@
   if (window.chrome && window.chrome.__crShim) return;
 
   const bridge = typeof CRBridge !== 'undefined' ? CRBridge : null;
+  const PEZZO = 64 * 1024;   // il ponte JS↔Java non regge più di ~1 MB per chiamata
+
   const readAll = () => {
-    try { return JSON.parse((bridge && bridge.getAll()) || '{}'); } catch (_) { return {}; }
+    try {
+      if (bridge && bridge.snapshotBegin) {
+        const n = bridge.snapshotBegin();
+        let testo = '';
+        for (let i = 0; i < n; i += PEZZO) testo += bridge.snapshotChunk(i, PEZZO);
+        bridge.snapshotEnd();
+        return JSON.parse(testo || '{}');
+      }
+      return JSON.parse((bridge && bridge.getAll()) || '{}');
+    } catch (_) { return {}; }
+  };
+
+  /** Scrive passando dai pezzi quando il contenuto è grande (foto del documento). */
+  const writeAll = (obj) => {
+    const testo = JSON.stringify(obj);
+    if (bridge && bridge.writeBegin && testo.length > 100000) {
+      bridge.writeBegin();
+      for (let i = 0; i < testo.length; i += PEZZO) bridge.writeChunk(testo.slice(i, i + PEZZO));
+      return bridge.writeCommit();
+    }
+    bridge.setPartial(testo);
+    return true;
   };
 
   const listeners = [];
@@ -32,7 +55,7 @@
       return Promise.resolve(out);
     },
     set(obj) {
-      try { bridge.setPartial(JSON.stringify(obj)); } catch (_) {}
+      try { writeAll(obj); } catch (e) { return Promise.reject(e); }
       notify(obj);
       return Promise.resolve();
     },

@@ -767,6 +767,58 @@
   }
 
   /* ------------------------------------------------------------------ */
+  /*  Registro diagnostico: cosa è andato e cosa no                       */
+  /*  Si legge toccando il messaggio finale (anche nell'app Android,      */
+  /*  dove non c'è una console da aprire).                                */
+  /* ------------------------------------------------------------------ */
+
+  const REPORT = { quando: '', indirizzo: '', compilati: [], nonRiusciti: [], nonRiconosciuti: [], errori: [], note: [] };
+
+  function segnala(dove, e) {
+    const testo = e && e.message ? e.message : String(e);
+    REPORT.errori.push(`${dove}: ${testo}`);
+    console.warn('[Compila Registrazione]', dove, e);
+    try { if (typeof CRBridge !== 'undefined' && CRBridge && CRBridge.log) CRBridge.log(`${dove}: ${testo}`); } catch (_) {}
+  }
+
+  try {
+    window.addEventListener('error', (e) => {
+      if (e && e.filename && /content\.js|extension/.test(e.filename)) segnala('errore pagina', e.message);
+    });
+    window.addEventListener('unhandledrejection', (e) => segnala('promessa non gestita', e.reason));
+  } catch (_) {}
+
+  function testoReport() {
+    const righe = [];
+    righe.push(`Diagnostica · ${REPORT.quando}`);
+    righe.push(REPORT.indirizzo);
+    righe.push('');
+    righe.push(`COMPILATI (${REPORT.compilati.length}):`);
+    REPORT.compilati.forEach((r) => righe.push('  ✔ ' + r));
+    if (REPORT.nonRiusciti.length) {
+      righe.push('');
+      righe.push(`NON RIUSCITI (${REPORT.nonRiusciti.length}):`);
+      REPORT.nonRiusciti.forEach((r) => righe.push('  ✖ ' + r));
+    }
+    if (REPORT.nonRiconosciuti.length) {
+      righe.push('');
+      righe.push(`CAMPI NON RICONOSCIUTI (${REPORT.nonRiconosciuti.length}):`);
+      REPORT.nonRiconosciuti.forEach((r) => righe.push('  ? ' + r));
+    }
+    if (REPORT.note.length) {
+      righe.push('');
+      righe.push('NOTE:');
+      REPORT.note.forEach((r) => righe.push('  · ' + r));
+    }
+    if (REPORT.errori.length) {
+      righe.push('');
+      righe.push(`ERRORI (${REPORT.errori.length}):`);
+      REPORT.errori.forEach((r) => righe.push('  ⚠ ' + r));
+    }
+    return righe.join('\n');
+  }
+
+  /* ------------------------------------------------------------------ */
   /*  Tabella comuni → provincia (comuni.json, ~7900 comuni)              */
   /*  Serve per dedurre la "Provincia di rilascio" dal comune che ha      */
   /*  rilasciato il documento, e per completare provincia di nascita /    */
@@ -1251,10 +1303,36 @@
   function assignFiles(input, files) {
     const dt = new DataTransfer();
     files.forEach((f) => dt.items.add(f));
-    input.files = dt.files;
+    try {
+      input.files = dt.files;
+    } catch (_) {
+      // Alcuni browser non permettono l'assegnazione diretta: si prova solo con il drop
+    }
+    try { input.focus({ preventScroll: true }); } catch (_) {}
     fire(input, 'input');
     fire(input, 'change');
-    return input.files.length > 0;
+    fire(input, 'blur');
+
+    // Molti siti moderni non ascoltano l'input ma l'area "trascina qui il file":
+    // le mandiamo lo stesso evento di rilascio che manderebbe il trascinamento vero.
+    let dropConsegnato = false;
+    const zona = input.closest('[class*="drop" i], [class*="dropzone" i], [data-testid*="drop" i], label, form') || input.parentElement;
+    if (zona) {
+      for (const tipo of ['dragenter', 'dragover', 'drop']) {
+        try {
+          const ev = new DragEvent(tipo, { bubbles: true, cancelable: true, dataTransfer: dt });
+          zona.dispatchEvent(ev);
+          if (tipo === 'drop') dropConsegnato = true;
+        } catch (_) {
+          try {
+            const ev = new Event(tipo, { bubbles: true, cancelable: true });
+            Object.defineProperty(ev, 'dataTransfer', { value: dt });
+            zona.dispatchEvent(ev);
+          } catch (__) {}
+        }
+      }
+    }
+    return (input.files && input.files.length > 0) || dropConsegnato;
   }
 
   async function uploadDocuments() {
@@ -1262,16 +1340,30 @@
     const docs = res[DOCS_KEY] || {};
     const fronte = docs.fronte ? dataUrlToFile(docs.fronte) : null;
     const retro = docs.retro ? dataUrlToFile(docs.retro) : null;
-    if (!fronte && !retro) return 0;
+    if (!fronte && !retro) {
+      if (collectFileInputs().length) REPORT.note.push('la pagina chiede un documento ma nel profilo non ci sono foto salvate');
+      return 0;
+    }
 
     const inputs = collectFileInputs().filter((el) => {
       const accept = norm(el.getAttribute('accept') || '');
       if (accept && !/image|jpg|jpeg|png|gif|pdf|\*/.test(accept)) return false;
+      // Se il sito accetta solo immagini e il documento salvato è un PDF (o viceversa), inutile provarci
+      const soloImg = accept && /image|jpg|jpeg|png/.test(accept) && !/pdf|\*/.test(accept);
+      const soloPdf = accept && /pdf/.test(accept) && !/image|jpg|jpeg|png|\*/.test(accept);
+      const tipi = [docs.fronte, docs.retro].filter(Boolean).map((d) => d.type || '');
+      if (soloImg && tipi.length && !tipi.some((t) => t.startsWith('image/'))) return false;
+      if (soloPdf && tipi.length && !tipi.some((t) => t === 'application/pdf')) return false;
       // Esclude upload palesemente di altro tipo (avatar, foto profilo, CV...)
       const ctx = norm(describe(el).label + ' ' + describe(el).attrs);
       return !/\b(avatar|profilo|profile|cv|curriculum|logo|foto profilo|selfie)\b/.test(ctx);
     });
-    if (!inputs.length) return 0;
+    if (!inputs.length) {
+      const tutti = collectFileInputs().length;
+      if (tutti) REPORT.note.push(`${tutti} campi file presenti ma nessuno adatto (formato non accettato o campo di altro tipo)`);
+      return 0;
+    }
+    REPORT.note.push(`campi per il documento trovati: ${inputs.length}`);
 
     let n = 0;
     const isRetro = (el) => /\b(retro|back|rear|verso|lato b|2)\b/.test(norm(describe(el).label + ' ' + describe(el).attrs));
@@ -1280,14 +1372,15 @@
       const el = inputs[0];
       const files = el.multiple ? [fronte, retro].filter(Boolean) : [fronte || retro];
       if (assignFiles(el, files)) n += files.length;
+      else REPORT.nonRiusciti.push('caricamento documento (il sito non ha accettato il file)');
     } else {
       // Due o più input: cerca esplicitamente "retro"; altrimenti primo = fronte, secondo = retro
       let retroInput = inputs.find(isRetro);
       let fronteInput = inputs.find((el) => el !== retroInput);
       if (!retroInput) { fronteInput = inputs[0]; retroInput = inputs[1]; }
-      if (fronte && fronteInput && assignFiles(fronteInput, [fronte])) n++;
+      if (fronte && fronteInput) { if (assignFiles(fronteInput, [fronte])) n++; else REPORT.nonRiusciti.push('fronte documento'); }
       await sleep(DELAY_MIN);
-      if (retro && retroInput && assignFiles(retroInput, [retro])) n++;
+      if (retro && retroInput) { if (assignFiles(retroInput, [retro])) n++; else REPORT.nonRiusciti.push('retro documento'); }
     }
     return n;
   }
@@ -1907,6 +2000,9 @@
     await enrichProvinces(profile); // provincia di rilascio/nascita/residenza dedotta dal comune
 
     window.__crManualFields = [];
+    REPORT.quando = new Date().toLocaleString('it-IT');
+    REPORT.indirizzo = location.href.slice(0, 120);
+    REPORT.compilati = []; REPORT.nonRiusciti = []; REPORT.nonRiconosciuti = []; REPORT.note = [];
     // Credenziali per questo sito (generate solo se la pagina ha davvero campi username/password)
     profile.__creds = await getCredentials(profile);
 
@@ -1980,15 +2076,32 @@
           for (let w = 0; w < 6 && Array.from(item.d.el.options).filter((o) => !isPlaceholderOption(o)).length === 0; w++) await sleep(500);
         }
         attempts.set(item.d.el, (attempts.get(item.d.el) || 0) + 1);
-        if (await fillOne(item)) { filled++; progressed = true; plan2.push(item); failed.delete(item.d.el); }
+        if (await fillOne(item)) {
+          filled++; progressed = true; plan2.push(item); failed.delete(item.d.el);
+          const v = String(item.value === undefined ? '' : item.value);
+          REPORT.compilati.push(`${item.def.key} = ${item.def.key.startsWith('password') ? '•'.repeat(8) : v.slice(0, 40)}`);
+        }
         await randomDelay();
       }
       if (!progressed && round >= 1) break; // niente di nuovo per due giri: stop
     }
 
+    for (const el of failed) {
+      const d = plan.find((p) => p.d.el === el);
+      REPORT.nonRiusciti.push(d ? `${d.def.key} (${(labelTextFor(el) || el.name || el.id || '?').slice(0, 30)})` : (el.name || el.id || '?'));
+    }
+    try {
+      const riconosciuti = new Set(plan.map((p) => p.d.el));
+      for (const el of fields) {
+        if (riconosciuti.has(el) || el.type === 'hidden') continue;
+        const etichetta = (labelTextFor(el) || el.getAttribute('aria-label') || el.placeholder || el.name || el.id || '').trim();
+        if (etichetta) REPORT.nonRiconosciuti.push(`${el.tagName.toLowerCase()} · ${etichetta.slice(0, 40)}`);
+      }
+    } catch (e) { segnala('elenco campi non riconosciuti', e); }
+
     // Domande segrete (anche più d'una): le completa e le registra
     let segrete = { coppie: [], filled: 0 };
-    try { segrete = await fillDomandeSegrete(profile); } catch (e) { console.warn('[Compila Registrazione] domande segrete', e); }
+    try { segrete = await fillDomandeSegrete(profile); } catch (e) { segnala('domande segrete', e); }
     filled += segrete.filled;
 
     // Se sono stati compilati username/password, memorizza le credenziali
@@ -2009,12 +2122,12 @@
 
     // Upload fronte/retro del documento, se la pagina ha campi file
     let uploaded = 0;
-    try { uploaded = await uploadDocuments(); } catch (e) { console.warn('[Compila Registrazione] upload documento', e); }
+    try { uploaded = await uploadDocuments(); } catch (e) { segnala('caricamento documento', e); }
     const docMsg = uploaded ? ` · ${uploaded} file caricati` : '';
 
     // Caselle di consenso (termini, privacy, maggiore età) e rifiuto dei consensi commerciali
     let consensi = 0;
-    try { consensi = await fillConsents(profile); } catch (e) { console.warn('[Compila Registrazione] consensi', e); }
+    try { consensi = await fillConsents(profile); } catch (e) { segnala('consensi', e); }
     const consensiMsg = consensi ? ` · ${consensi} consensi` : '';
 
     // Captcha: non lo tocchiamo mai (va completato a mano), ma lo segnaliamo
@@ -2031,7 +2144,22 @@
     if (!res) return;
     const total = res.filled || 0;
     const extra = (res.docMsg || '') + (res.credsMsg || '');
-    toast(total ? `✔ Compilati ${total} campi${extra}` : 'Nessun campo riconosciuto in questa pagina', !total);
+    const problemi = REPORT.nonRiusciti.length + REPORT.errori.length;
+    const avviso = problemi ? ` · ⚠ ${problemi} da controllare` : '';
+    // Nell'app Android il problema viene segnalato anche fuori dalla pagina, con un avviso di sistema
+    try {
+      if (typeof CRBridge !== 'undefined' && CRBridge) {
+        if (problemi && CRBridge.reportProblem) {
+          const dettaglio = [...REPORT.nonRiusciti.slice(0, 3), ...REPORT.errori.slice(0, 2)].join(' · ');
+          CRBridge.reportProblem(`${problemi} da controllare: ${dettaglio}`);
+        }
+        if (CRBridge.log) CRBridge.log(testoReport());
+      }
+    } catch (_) {}
+    toast(
+      (total ? `✔ Compilati ${total} campi${extra}` : 'Nessun campo riconosciuto in questa pagina') + avviso + ' · tocca per i dettagli',
+      !total
+    );
   }
 
   /* ------------------------------------------------------------------ */
@@ -2199,8 +2327,12 @@
     t.textContent = msg;
     t.classList.toggle('cr-error', isError);
     t.classList.add('cr-show');
+    t.style.cursor = 'pointer';
+    t.onclick = () => { try { showTextPanel(testoReport()); } catch (e) { console.warn(e); } };
     clearTimeout(toast._t);
-    toast._t = setTimeout(() => t.classList.remove('cr-show'), 3000);
+    // Se c'è qualcosa da controllare resta in vista più a lungo, così si fa in tempo a toccarlo
+    const durata = /⚠/.test(msg) ? 12000 : 6000;
+    toast._t = setTimeout(() => t.classList.remove('cr-show'), durata);
   }
 
   /** Pannello in pagina con i dati salvati (profilo + cronologia credenziali, senza le immagini). */
@@ -2222,7 +2354,7 @@
     panel.textContent = JSON.stringify(data, null, 2);
     const close = document.createElement('button');
     close.textContent = '✕ chiudi';
-    close.style.cssText = 'all:initial;display:block;margin-bottom:6px;cursor:pointer;color:#b91c1c;font:600 12px system-ui';
+    close.style.cssText = 'all:initial;display:block;margin:0 0 10px auto;padding:8px 14px;cursor:pointer;color:#b91c1c;background:#fee2e2;border-radius:8px;font:600 14px system-ui';
     close.onclick = () => panel.remove();
     panel.prepend(close);
   }
@@ -2325,13 +2457,17 @@
     if (!panel) {
       panel = document.createElement('div');
       panel.id = 'cr-autofill-panel';
-      panel.style.cssText = 'all:initial;position:fixed;right:20px;bottom:72px;z-index:2147483647;width:560px;max-height:75vh;overflow:auto;background:#fff;color:#111;border:1px solid #ccc;border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.25);font:11px/1.35 ui-monospace,Menlo,monospace;padding:10px;white-space:pre-wrap;word-break:break-all';
+      // Su telefono occupa quasi tutto lo schermo, su computer resta un riquadro in basso a destra
+      const piccolo = window.innerWidth <= 640 || window.matchMedia('(pointer: coarse)').matches;
+      panel.style.cssText = piccolo
+        ? 'all:initial;position:fixed;left:8px;right:8px;bottom:8px;z-index:2147483647;max-height:72vh;overflow:auto;-webkit-overflow-scrolling:touch;background:#fff;color:#111;border:1px solid #ccc;border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.3);font:13px/1.45 ui-monospace,Menlo,monospace;padding:14px;white-space:pre-wrap;overflow-wrap:anywhere'
+        : 'all:initial;position:fixed;right:20px;bottom:72px;z-index:2147483647;width:560px;max-height:75vh;overflow:auto;background:#fff;color:#111;border:1px solid #ccc;border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.25);font:11px/1.35 ui-monospace,Menlo,monospace;padding:10px;white-space:pre-wrap;word-break:break-all';
       document.documentElement.appendChild(panel);
     }
     panel.textContent = text;
     const close = document.createElement('button');
     close.textContent = '✕ chiudi';
-    close.style.cssText = 'all:initial;display:block;margin-bottom:6px;cursor:pointer;color:#b91c1c;font:600 12px system-ui';
+    close.style.cssText = 'all:initial;display:block;margin:0 0 10px auto;padding:8px 14px;cursor:pointer;color:#b91c1c;background:#fee2e2;border-radius:8px;font:600 14px system-ui';
     close.onclick = () => panel.remove();
     panel.prepend(close);
   }

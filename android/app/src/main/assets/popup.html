@@ -112,6 +112,26 @@
     .entry .btns { display: flex; gap: 4px; }
     .entry .btns button { flex: 0 0 auto; padding: 2px 6px; font-size: 11px; background: #e5e7eb; color: var(--text); border-radius: 4px; }
     .entry .del { color: var(--err); }
+  
+    /* --- Dentro l'app Android: schermo stretto, dita invece del mouse --- */
+    html.mobile body { width: auto !important; max-width: 100% !important; padding: 12px !important; font-size: 15px; }
+    html.mobile .row { display: block !important; }
+    html.mobile .row > div { width: 100% !important; margin-bottom: 10px; }
+    html.mobile label { font-size: 13px !important; }
+    html.mobile input, html.mobile select, html.mobile textarea {
+      font-size: 16px !important;        /* sotto i 16px il telefono ingrandisce da solo */
+      padding: 12px !important;
+      min-height: 44px;
+      box-sizing: border-box;
+    }
+    html.mobile button { min-height: 44px !important; font-size: 15px !important; padding: 10px 14px !important; }
+    html.mobile .actions { display: flex !important; flex-wrap: wrap !important; gap: 8px !important; }
+    html.mobile .actions button { flex: 1 1 45% !important; }
+    html.mobile fieldset { padding: 10px !important; }
+    html.mobile .entry { grid-template-columns: 1fr auto !important; }
+    html.mobile .entry code { font-size: 13px !important; overflow-wrap: anywhere; }
+    html.mobile .entry .btns button { min-width: 40px; }
+    html.mobile #pasteArea { height: 40vh !important; font-size: 14px !important; }
   </style>
 </head>
 <body>

@@ -56,8 +56,31 @@
 #cr-autofill-toast.cr-show {
   opacity: 1 !important;
   transform: translateY(0) !important;
+  pointer-events: auto !important;   /* si tocca per aprire la diagnostica */
 }
 
 #cr-autofill-toast.cr-error {
   background: #b91c1c !important;
+}
+
+
+/* Schermi piccoli e touch (app Android, Chrome da telefono): tutto più grande e a tutta larghezza */
+@media (max-width: 640px), (pointer: coarse) {
+  #cr-autofill-btn {
+    right: 12px !important;
+    bottom: 12px !important;
+    padding: 14px 20px !important;
+    font-size: 16px !important;
+    box-shadow: 0 6px 18px rgba(37, 99, 235, .45) !important;
+  }
+
+  #cr-autofill-toast {
+    left: 10px !important;
+    right: 10px !important;
+    bottom: 80px !important;
+    max-width: none !important;
+    padding: 14px 16px !important;
+    font-size: 15px !important;
+    line-height: 1.45 !important;
+  }
 }
