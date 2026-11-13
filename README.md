@@ -24,6 +24,16 @@ Aprire la cartella con Android Studio, oppure compilare da riga di comando con G
 Per aggiornare l'app dopo una modifica all'estensione basta ricopiare `content.js`,
 `popup.html`, `popup.js` e `comuni.json` in `android/app/src/main/assets/`.
 
+## apk/
+`CompilaRegistrazione.apk` — l'ultima versione compilata, pronta da installare sul telefono
+(Android chiederà il permesso per le fonti sconosciute). Viene rigenerata e ricaricata qui
+automaticamente a ogni compilazione.
+
+## Come si aggiorna tutto
+Doppio click su `build-apk.command` (nella cartella del progetto): compila l'APK e poi
+aggiorna da solo questo repository con estensione, sorgenti dell'app e APK nuovo.
+Per aggiornare soltanto i file, senza ricompilare: `push-github.command`.
+
 ## Limiti noti
 - I captcha non vengono toccati.
 - L'ultimo pulsante di conferma non viene mai premuto: l'invio resta all'utente.
