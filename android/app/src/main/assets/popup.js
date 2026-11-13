@@ -84,11 +84,27 @@ function writeForm(data) {
   for (const key of CHECKBOXES) $(key).checked = data[key] !== undefined ? Boolean(data[key]) : (key === 'reusePerSite');
 }
 
+let caricato = false;
+
+/** Nell'app Android le API chrome.* arrivano da shim.js: può non essere ancora pronto. */
+async function attendiStorage(msMax = 5000) {
+  const t0 = Date.now();
+  while (!(window.chrome && chrome.storage && chrome.storage.local)) {
+    if (Date.now() - t0 > msMax) return false;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return true;
+}
+
 async function load() {
+  if (!(await attendiStorage())) { showStatus('Archivio non disponibile', 'err'); return; }
   const res = await chrome.storage.local.get([STORAGE_KEY, HISTORY_KEY]);
   if (res[STORAGE_KEY]) writeForm(res[STORAGE_KEY]);
   renderHistory(res[HISTORY_KEY] || []);
+  caricato = true;
 }
+// Permette all'app di far rileggere i dati quando la schermata torna in primo piano
+window.__crReload = load;
 
 /* ------------------------------------------------------------------ */
 /*  Cronologia registrazioni (nickname + password generati)             */
@@ -422,6 +438,7 @@ function markSaved() {
 
 async function autosave() {
   autosavePending = false;
+  if (!caricato) return;   // mai sovrascrivere il profilo prima di averlo letto
   const data = readForm();               // normalizza (maiuscole, 0 davanti, mese a testo)
   await chrome.storage.local.set({ [STORAGE_KEY]: data });
   // il mese a testo si aggiorna da solo, ma senza toccare il campo che stai scrivendo

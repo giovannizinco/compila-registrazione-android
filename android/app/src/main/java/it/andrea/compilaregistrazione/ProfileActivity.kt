@@ -53,6 +53,7 @@ class ProfileActivity : AppCompatActivity() {
                                       '#fill,#import{display:none!important}' +
                                       'input,select,textarea{font-size:16px!important}';
                       document.head.appendChild(s);
+                      if (window.__crReload) window.__crReload();   // rilegge il profilo dal ponte nativo
                     })();
                     """.trimIndent(), null
                 )
@@ -77,6 +78,12 @@ class ProfileActivity : AppCompatActivity() {
         }
 
         web.loadUrl("file:///android_asset/popup.html")
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Tornando dalla schermata del browser il profilo può essere cambiato (pulsante Importa)
+        web.evaluateJavascript("window.__crReload && window.__crReload()", null)
     }
 
     private fun asset(name: String): String = try {

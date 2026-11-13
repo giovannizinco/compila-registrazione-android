@@ -68,6 +68,8 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="2"
+            android:maxLines="1"
+            android:textSize="13sp"
             android:text="@string/compila" />
 
         <Button
@@ -77,6 +79,10 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:layout_marginStart="6dp"
+            android:maxLines="1"
+            android:textSize="13sp"
+            android:insetLeft="0dp"
+            android:insetRight="0dp"
             android:text="@string/importa" />
 
         <Button
@@ -86,6 +92,8 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:layout_marginStart="6dp"
+            android:maxLines="1"
+            android:textSize="13sp"
             android:text="@string/profilo" />
     </LinearLayout>
 </LinearLayout>

@@ -76,7 +76,11 @@ class MainActivity : AppCompatActivity() {
             displayZoomControls = false
             mediaPlaybackRequiresUserGesture = true
             javaScriptCanOpenWindowsAutomatically = true
-            // I siti dei bookmaker servono la versione mobile: lasciamo la UA di sistema
+            // Senza questo i siti vedono una WebView ("wv") e servono la versione desktop,
+            // o la bloccano del tutto: ci presentiamo come Chrome su Android.
+            userAgentString = userAgentString
+                .replace("; wv", "")
+                .replace(Regex("Version/[0-9.]+ "), "")
         }
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
         web.addJavascriptInterface(JsBridge(this), "CRBridge")
