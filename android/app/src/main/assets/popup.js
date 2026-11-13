@@ -16,7 +16,7 @@ const FIELDS = [
   'telefono', 'email', 'professione',
   'nickBase', 'nickStyle', 'pwdLength', 'rispostaSegreta', 'limiteDeposito', 'periodicitaLimite'
 ];
-const CHECKBOXES = ['reusePerSite', 'pepNo', 'consensiObbligatori', 'consensiMarketing'];
+const CHECKBOXES = ['reusePerSite', 'pepNo', 'consensiObbligatori', 'consensiMarketing', 'avanzamentoAuto'];
 const HISTORY_KEY = 'autofillRegistrations';
 
 /** Normalizza una data scritta a mano in "gg/mm/aaaa" (accetta anche "5-3-2021", "05.03.2021"). */
@@ -145,6 +145,11 @@ function renderHistory(list) {
     if (e.nickname) mkRow('Nick', e.nickname, false);
     if (e.password) mkRow('Pwd', e.password, true);
     if (e.email) mkRow('Email', e.email, false);
+    // Domande segrete: possono essere più d'una, per esempio "che squadra tifi"
+    (e.domande || []).forEach((d, i) => {
+      const etichetta = d.domanda ? d.domanda.replace(/\s+/g, ' ').slice(0, 28) : `Risposta ${i + 1}`;
+      mkRow(etichetta, d.risposta || '', false);
+    });
 
     const del = document.createElement('button');
     del.type = 'button'; del.className = 'del'; del.textContent = '✕ elimina';

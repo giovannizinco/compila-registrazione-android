@@ -1891,9 +1891,11 @@
   async function saveCredentials(creds) {
     const res = await chrome.storage.local.get(HISTORY_KEY);
     const history = res[HISTORY_KEY] || [];
-    if (history.some((e) => e.id === creds.id)) return;
     const { reused, ...entry } = creds;
-    history.push(entry);
+    const i = history.findIndex((e) => e.id === creds.id);
+    // Aggiorna la voce già presente: le domande segrete possono arrivare in uno step successivo
+    if (i >= 0) history[i] = { ...history[i], ...entry };
+    else history.push(entry);
     await chrome.storage.local.set({ [HISTORY_KEY]: history });
   }
 
@@ -1984,10 +1986,21 @@
       if (!progressed && round >= 1) break; // niente di nuovo per due giri: stop
     }
 
-    // Se sono stati compilati username/password, memorizza le credenziali (una volta sola per id)
+    // Domande segrete (anche più d'una): le completa e le registra
+    let segrete = { coppie: [], filled: 0 };
+    try { segrete = await fillDomandeSegrete(profile); } catch (e) { console.warn('[Compila Registrazione] domande segrete', e); }
+    filled += segrete.filled;
+
+    // Se sono stati compilati username/password, memorizza le credenziali
     const usedCreds2 = usesCreds || plan2.some((p) => ['username', 'password', 'passwordConferma'].includes(p.def.key));
     let credsMsg = '';
-    if (usedCreds2 && filled) {
+    if ((usedCreds2 && filled) || (segrete.coppie.length && profile.__creds)) {
+      if (segrete.coppie.length) {
+        const vecchie = profile.__creds.domande || [];
+        const tutte = [...vecchie];
+        for (const c of segrete.coppie) if (!tutte.some((x) => x.domanda === c.domanda && x.risposta === c.risposta)) tutte.push(c);
+        profile.__creds.domande = tutte;
+      }
       await saveCredentials(profile.__creds);
       credsMsg = profile.__creds.reused
         ? ` · credenziali riusate: ${profile.__creds.nickname}`
@@ -2019,6 +2032,156 @@
     const total = res.filled || 0;
     const extra = (res.docMsg || '') + (res.credsMsg || '');
     toast(total ? `✔ Compilati ${total} campi${extra}` : 'Nessun campo riconosciuto in questa pagina', !total);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Domande segrete: ce ne può essere più d'una ("che squadra tifi…")   */
+  /*  Le compila tutte e restituisce le coppie domanda/risposta, che      */
+  /*  finiscono nella cronologia insieme a nickname e password.           */
+  /* ------------------------------------------------------------------ */
+
+  async function fillDomandeSegrete(profile) {
+    const risposta = String(profile.rispostaSegreta || '').trim();
+    const campi = collectFields().map((el) => ({ el }));   // collectFields restituisce gli elementi
+    const descr = (d) => {
+      try {
+        return norm(`${labelTextFor(d.el)} ${d.el.name || ''} ${d.el.id || ''} ${d.el.getAttribute('aria-label') || ''} ${d.el.placeholder || ''}`);
+      } catch (_) { return ''; }
+    };
+    const domande = [], risposte = [];
+    for (const d of campi) {
+      if (!d || !d.el || !d.el.getRootNode) continue;
+      const t = descr(d);
+      const haDomanda = /\b(domanda|question)\b/.test(t);
+      const haRisposta = /\b(risposta|answer)\b/.test(t);
+      if (haDomanda && !haRisposta) domande.push(d);
+      else if (haRisposta && !haDomanda) risposte.push(d);
+    }
+    if (!domande.length && !risposte.length) return { coppie: [], filled: 0 };
+
+    let filled = 0;
+    // 1. ogni domanda deve avere una voce scelta (una qualsiasi: conta la risposta)
+    const testiDomande = [];
+    for (const d of domande) {
+      try {
+        if (d.el.tagName === 'SELECT') {
+          if (!d.el.value || d.el.selectedIndex <= 0) {
+            const opt = Array.from(d.el.options).find((o) => o.value && norm(o.text).length > 3);
+            if (opt) { d.el.value = opt.value; commitSelect(d.el); filled++; }
+          }
+          const sel = d.el.options[d.el.selectedIndex];
+          testiDomande.push(sel ? sel.text.trim() : '');
+        } else {
+          testiDomande.push((d.el.value || labelTextFor(d.el) || '').trim());
+        }
+      } catch (_) { testiDomande.push(''); }
+    }
+    // 2. tutte le caselle di risposta ricevono la risposta
+    for (const r of risposte) {
+      try {
+        if (risposta && !String(r.el.value || '').trim()) { setTextValue(r.el, risposta); filled++; }
+      } catch (_) {}
+    }
+    const n = Math.max(testiDomande.length, risposte.length);
+    const coppie = [];
+    for (let i = 0; i < n; i++) {
+      const domanda = testiDomande[i] || (risposte[i] ? labelTextFor(risposte[i].el).trim() : '');
+      const valore = risposte[i] ? String(risposte[i].el.value || risposta) : risposta;
+      if (domanda || valore) coppie.push({ domanda: domanda.slice(0, 120), risposta: valore });
+    }
+    if (coppie.length) console.log('[Compila Registrazione] domande segrete:', coppie);
+    return { coppie, filled };
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Avanzamento automatico fra gli step del wizard                      */
+  /*  Preme "Avanti"/"Continua" finché lo step è completo; si ferma a     */
+  /*  captcha, OTP, scelta del bonus, campi mancanti, e MAI sull'invio.   */
+  /* ------------------------------------------------------------------ */
+
+  const RX_AVANTI = /\b(avanti|continua|prosegui|procedi|next|continue|step successivo|vai avanti)\b/;
+  const RX_FINE = /\b(registrati|registrazione|completa|conferma|invia|submit|apri (il |un )?conto|crea (il |un )?(conto|account)|finalizza|iscriviti|deposita|paga|accetta|firma)\b/;
+  const RX_BONUS = /\b(bonus di benvenuto|scegli il (tuo )?bonus|seleziona (il |un )?bonus|welcome bonus|offerta di benvenuto|senza bonus|nessun bonus)\b/;
+  const RX_OTP = /\b(codice otp|codice sms|codice di verifica|codice ricevuto|inserisci il codice|verifica il (tuo )?numero|conferma il (tuo )?numero|codice a (4|5|6) cifre)\b/;
+
+  /** Motivo per cui NON si può proseguire da soli, oppure stringa vuota. */
+  function bloccoAvanzamento() {
+    const txt = norm(((document.body && document.body.innerText) || '').slice(0, 8000));
+    if (document.querySelector('iframe[src*="recaptcha" i], iframe[src*="hcaptcha" i], iframe[src*="turnstile" i], .g-recaptcha, .h-captcha'))
+      return "c'è un captcha da risolvere";
+    if (RX_OTP.test(txt)) return 'serve il codice di verifica (OTP)';
+    if (RX_BONUS.test(txt)) return "c'è da scegliere il bonus di benvenuto";
+    if (window.__crManualFields && window.__crManualFields.length) return 'alcune voci vanno scelte a mano';
+    const vuoti = Array.from(document.querySelectorAll('input[required], select[required], textarea[required], [aria-required="true"], [aria-invalid="true"]'))
+      .filter((el) => isVisible(el) && !el.disabled && !['hidden', 'checkbox', 'radio', 'file', 'submit', 'button'].includes(el.type))
+      .filter((el) => !String(el.value || '').trim() || el.getAttribute('aria-invalid') === 'true');
+    if (vuoti.length) {
+      const nomi = vuoti.slice(0, 3).map((el) => (labelTextFor(el) || el.name || el.id || '?').slice(0, 24));
+      return `${vuoti.length} campi da completare (${nomi.join(', ')})`;
+    }
+    return '';
+  }
+
+  /** Il pulsante che porta allo step successivo, mai quello che conclude la registrazione. */
+  function trovaAvanti() {
+    const els = Array.from(document.querySelectorAll('button, input[type="submit"], input[type="button"], a[role="button"], [role="button"], a.btn, a.button'));
+    const buoni = [];
+    for (const el of els) {
+      if (!isVisible(el) || el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+      const t = norm(el.innerText || el.value || el.getAttribute('aria-label') || el.title || '');
+      if (!t || t.length > 40) continue;
+      if (/indietro|back|annulla|cancel|esci|chiudi|modifica/.test(t)) continue;
+      if (!RX_AVANTI.test(t)) continue;
+      if (RX_FINE.test(t)) continue;   // "Conferma e continua", "Completa": meglio fermarsi
+      buoni.push(el);
+    }
+    return buoni.length ? buoni[buoni.length - 1] : null;
+  }
+
+  /** Impronta dello step: serve per capire se la pagina è davvero cambiata. */
+  function firmaStep() {
+    try { return collectFields().map((d) => `${d.el.tagName}:${d.el.name || d.el.id || ''}`).join('|').slice(0, 2000); }
+    catch (_) { return String(Date.now()); }
+  }
+
+  /** Compila lo step; se l'avanzamento automatico è attivo prosegue da solo (solo nel frame principale). */
+  async function runOrWizard() {
+    let auto = true;
+    try {
+      const res = await chrome.storage.local.get(STORAGE_KEY);
+      auto = (res[STORAGE_KEY] || {}).avanzamentoAuto !== false;
+    } catch (_) {}
+    return (auto && window.top === window) ? runWizard() : run();
+  }
+
+  async function runWizard(maxPassi = 8) {
+    let filled = 0, passi = 0, motivo = '', ultimo = {};
+    for (let i = 0; i <= maxPassi; i++) {
+      const res = await run();
+      ultimo = res || {};
+      filled += res.filled || 0;
+      if (i === maxPassi) { motivo = 'raggiunto il limite di step'; break; }
+      motivo = bloccoAvanzamento();
+      if (motivo) break;
+      const btn = trovaAvanti();
+      if (!btn) { motivo = "non c'è un \"Avanti\" da premere: siamo all'ultimo passo"; break; }
+      const prima = firmaStep();
+      console.log('[Compila Registrazione] avanti →', norm(btn.innerText || btn.value || ''));
+      realClick(btn);
+      passi++;
+      let cambiato = false;
+      for (let k = 0; k < 12; k++) {
+        await sleep(500);
+        if (firmaStep() !== prima) { cambiato = true; break; }
+      }
+      if (!cambiato) { motivo = 'la pagina non è cambiata dopo "Avanti"'; break; }
+      await sleep(600);
+    }
+    const nota = passi ? ` · ${passi} step avanzati` : '';
+    return {
+      ...ultimo, filled, passi, motivo, wizard: true,
+      docMsg: (ultimo.docMsg || '') + nota + (motivo ? ` · fermato: ${motivo}` : '')
+    };
   }
 
   /* ------------------------------------------------------------------ */
@@ -2206,7 +2369,7 @@
         await chrome.runtime.sendMessage({ type: 'RUN_ALL' }); // il toast arriva via AUTOFILL_TOAST
       } catch (err) {
         // Service worker non raggiungibile (es. estensione appena ricaricata): compila almeno questo frame
-        showResultToast(await run());
+        showResultToast(await runOrWizard());
       } finally { btn.disabled = false; btn.textContent = '⚡ Compila Form'; }
     });
     document.documentElement.appendChild(btn);
@@ -2250,14 +2413,14 @@
       }
       // Senza service worker raggiungibile (o nell'app Android, dove non esiste) compila questo frame
       try { await chrome.runtime.sendMessage({ type: 'RUN_ALL' }); }
-      catch (_) { showResultToast(await run()); }
+      catch (_) { showResultToast(await runOrWizard()); }
     } catch (err) { showTextPanel('errore: ' + err.message); }
   });
 
   // Comando dal popup
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg?.type === 'AUTOFILL_RUN') {
-      run().then(sendResponse).catch((e) => sendResponse({ filled: 0, error: String(e) }));
+      runOrWizard().then(sendResponse).catch((e) => sendResponse({ filled: 0, error: String(e) }));
       return true; // risposta asincrona
     }
     if (msg?.type === 'AUTOFILL_SCRAPE') {
