@@ -1,0 +1,2284 @@
+/**
+ * content.js — motore di compilazione dei form di registrazione.
+ *
+ * Architettura:
+ *  1. Raccolta di TUTTI i campi compilabili (document + Shadow DOM aperti + iframe same-origin).
+ *  2. Per ogni campo si costruisce un "descrittore" testuale (id, name, autocomplete, aria-label,
+ *     placeholder, data-testid, title, label associata/parent, legend del fieldset, heading vicino).
+ *  3. Ogni dato del profilo ha una definizione (FIELD_DEFS) con regex positive/negative e contesto;
+ *     ogni coppia (campo, definizione) riceve un punteggio e vince il punteggio più alto.
+ *  4. La scrittura usa il setter nativo del prototype (bypass React/Vue/Angular/Svelte) e scatena
+ *     la sequenza di eventi focus → keydown → keypress → input → change → blur.
+ *  5. Select standard, radio, combobox/autocomplete custom e input type=date hanno gestori dedicati.
+ *  6. Compilazione sequenziale con delay 150-300 ms per far "digerire" gli eventi alla SPA.
+ */
+
+(() => {
+  'use strict';
+
+  // Evita doppia inizializzazione (es. re-injection in SPA)
+  if (window.__autofillRegistrazioneLoaded) return;
+  window.__autofillRegistrazioneLoaded = true;
+
+  const STORAGE_KEY = 'autofillProfile';
+  const DELAY_MIN = 150;
+  const DELAY_MAX = 300;
+  const DROPDOWN_WAIT = 300;
+
+  const MESI = ['gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 'giugno',
+    'luglio', 'agosto', 'settembre', 'ottobre', 'novembre', 'dicembre'];
+  const MESI_EN = ['january', 'february', 'march', 'april', 'may', 'june',
+    'july', 'august', 'september', 'october', 'november', 'december'];
+
+  /* ------------------------------------------------------------------ */
+  /*  Utility                                                            */
+  /* ------------------------------------------------------------------ */
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const randomDelay = () => sleep(DELAY_MIN + Math.random() * (DELAY_MAX - DELAY_MIN));
+
+  /** Normalizza una stringa: minuscolo, senza accenti, spazi compressi. */
+  function norm(s) {
+    return String(s ?? '')
+      .replace(/([a-z\d])([A-Z])/g, '$1 $2') // camelCase → parole separate (docIssueDay → doc issue day)
+      .toLowerCase()
+      .normalize('NFD').replace(/[̀-ͯ]/g, '')
+      .replace(/[_\-./]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  /** Confronto "morbido" fra valori (es. "01" ~ "1", "Gennaio" ~ "gennaio", "RM" ~ "rm"). */
+  function looseEquals(a, b) {
+    const na = norm(a), nb = norm(b);
+    if (!na || !nb) return false;
+    if (na === nb) return true;
+    const numA = na.replace(/^0+(?=\d)/, ''), numB = nb.replace(/^0+(?=\d)/, '');
+    if (/^\d+$/.test(numA) && /^\d+$/.test(numB)) return numA === numB;
+    return false;
+  }
+
+  /**
+   * Visibilità "reale": usa checkVisibility (gestisce anche gli antenati display:none, es. modali di login
+   * nascoste) e accetta elementi con dimensioni nulle ma non nascosti via CSS (input dietro UI custom).
+   */
+  function isVisible(el) {
+    if (!el || !el.isConnected) return false;
+    if (typeof el.checkVisibility === 'function') {
+      if (!el.checkVisibility({ checkVisibilityCSS: true })) return false;
+    } else {
+      const style = el.ownerDocument.defaultView?.getComputedStyle(el);
+      if (!style || style.display === 'none' || style.visibility === 'hidden') return false;
+    }
+    return el.getAttribute('aria-hidden') !== 'true' || el.getBoundingClientRect().width > 0;
+  }
+
+  /** Nascosto SOLO via display:none sull'elemento stesso (tipico dei select "potenziati" da select2/chosen). */
+  function isDisplayNone(el) {
+    const style = el.ownerDocument.defaultView?.getComputedStyle(el);
+    return style && style.display === 'none';
+  }
+
+  /** Un <select> nascosto da una libreria (select2, chosen, selectize, nice-select, …) con UI custom accanto. */
+  function enhancedSelectContainer(sel) {
+    if (sel.tagName !== 'SELECT') return null;
+    const sib = sel.nextElementSibling;
+    const cand = [sib, sel.previousElementSibling, sel.parentElement && sel.parentElement.querySelector(':scope > .select2, :scope > .select2-container, :scope > .chosen-container, :scope > .selectize-control, :scope > .nice-select, :scope > [role="combobox"]')];
+    for (const c of cand) {
+      if (c && c !== sel && /select2|chosen|selectize|nice-select|custom-select|dropdown/.test(c.className + '') ) return c;
+      if (c && c !== sel && c.getAttribute && c.getAttribute('role') === 'combobox') return c;
+      if (c && c.querySelector && c.querySelector('[role="combobox"], .select2-selection')) return c;
+    }
+    return null;
+  }
+
+  /** Input readonly che fa da "toggle" di una tendina custom (Eurobet: input readonly + <ul><li role=option>). */
+  function isCustomSelectToggle(el) {
+    if (el.tagName !== 'INPUT' || !el.readOnly) return false;
+    if (el.getAttribute('aria-haspopup') || el.getAttribute('role') === 'combobox') return true;
+    if (/select|dropdown|combo|picker/i.test(el.className + '')) return true;
+    const p = el.parentElement;
+    return !!(p && p.querySelector('[role="option"], [role="listbox"], ul li, .dropdown-menu, .options'));
+  }
+
+  function isFillable(el) {
+    if (el.disabled) return false;
+    if (el.readOnly && !isCustomSelectToggle(el)) return false;
+    const tag = el.tagName;
+    if (tag === 'SELECT' || tag === 'TEXTAREA') return true;
+    if (tag === 'INPUT') {
+      const t = (el.type || 'text').toLowerCase();
+      return !['hidden', 'submit', 'button', 'reset', 'image', 'file', 'checkbox', 'range', 'color'].includes(t);
+    }
+    // Elementi contenteditable o con role combobox/textbox
+    const role = el.getAttribute('role');
+    return el.isContentEditable || role === 'combobox' || role === 'textbox';
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Raccolta campi: document, Shadow DOM aperti, iframe same-origin     */
+  /* ------------------------------------------------------------------ */
+
+  function collectFields(root = document, acc = []) {
+    const walker = root.querySelectorAll
+      ? root.querySelectorAll('input, select, textarea, [role="combobox"], [role="textbox"], [contenteditable="true"]')
+      : [];
+    for (const el of walker) {
+      if (acc.includes(el) || !isFillable(el)) continue;
+      let ok;
+      if (el.type === 'radio') {
+        // I radio custom hanno spesso l'input nascosto (display:none/opacity 0) e una label cliccabile:
+        // basta che la label o il contenitore siano visibili.
+        const lbl = el.closest('label') || (el.id && root.querySelector?.(`label[for="${CSS.escape(el.id)}"]`)) || el.parentElement;
+        ok = isVisible(el) || (lbl && isVisible(lbl));
+      } else if (el.tagName === 'SELECT' && !isVisible(el)) {
+        // Select nascosto da una UI personalizzata (select2, chosen, o CSS visibility:hidden come su alcuni
+        // siti): se ha opzioni vere lo compiliamo comunque, impostando il valore sul select originale
+        ok = Array.from(el.options).some((o) => o.value && o.value !== '-1');
+      } else if (el.getAttribute('role') === 'combobox' && el.tagName !== 'INPUT' && el.tagName !== 'SELECT') {
+        // Span/div combobox (select2): se c'è un <select> sorgente lo gestiamo da lì, evitiamo doppioni
+        const srcSelect = el.closest('.select2-container, .select2, .chosen-container')?.previousElementSibling;
+        ok = isVisible(el) && !(srcSelect && srcSelect.tagName === 'SELECT');
+      } else {
+        ok = isVisible(el);
+      }
+      if (ok) acc.push(el);
+    }
+
+    // Widget "select" senza controlli nativi (bet365: <div class="svn-FieldSelect">Seleziona la tua provincia…</div>)
+    if (root.querySelectorAll) {
+      const widgets = Array.from(root.querySelectorAll('button, div[class*="select" i], span[class*="select" i], div[class*="dropdown" i], div[class*="picker" i], [role="button"][aria-haspopup], [role="combobox"], [aria-haspopup="listbox"]')).reverse(); // dal più interno
+      let added = 0;
+      for (const el of widgets) {
+        if (added >= 12) break;
+        if (acc.includes(el) || el.id === 'cr-autofill-panel' || el.closest('#cr-autofill-panel, #cr-autofill-btn')) continue;
+        if (el.querySelector('input, select, textarea')) continue; // ha già un controllo vero dentro
+        if (el.closest('[role="option"], li, nav, header, footer')) continue;
+        const txt = (el.textContent || '').trim();
+        if (txt.length < 2 || txt.length > 70 || !isVisible(el)) continue;
+        // Deve davvero sembrare un selettore: ruolo esplicito, oppure testo "Seleziona…", oppure una lista vicina
+        const hasRole = el.getAttribute('aria-haspopup') || ['combobox', 'listbox', 'button'].includes(el.getAttribute('role'));
+        const looksLikePrompt = /selez|scegli|select|choose|---/i.test(txt);
+        if (el.tagName === 'BUTTON') {
+          const idcls = `${el.id} ${el.className}`;
+          if (!looksLikePrompt && !el.getAttribute('aria-haspopup') && !/select|dropdown|combo|picker/i.test(idcls)) continue;
+          if ((el.getAttribute('type') || '').toLowerCase() === 'submit') continue; // solo type=submit ESPLICITO
+        }
+        const near = el.parentElement;
+        const hasList = !!(el.nextElementSibling?.matches?.('ul, ol, [role="listbox"], [class*="list" i], [class*="option" i]')
+          || near?.querySelector?.(':scope > ul, :scope > ol, :scope > [role="listbox"], :scope > [class*="list" i]'));
+        if (!hasRole && !looksLikePrompt && !hasList) continue;
+        // deve essere il widget "foglia": se contiene un widget già preso, è un contenitore
+        if (acc.some((a) => a !== el && el.contains(a))) continue;
+        const r = el.getBoundingClientRect();
+        if (r.height < 18 || r.width < 60) continue;
+        // Se accanto c'è già un <select> vero per lo stesso dato (tombola: select + button gemello),
+        // lascio fare al select: più affidabile e non lascia tendine aperte
+        const box = el.closest('div, fieldset, li') || el.parentElement;
+        if (box && Array.from(box.querySelectorAll('select')).some((sel) => acc.includes(sel))) continue;
+        el.__crWidgetSelect = true;
+        if (el.__crOrigText === undefined) el.__crOrigText = txt;
+        acc.push(el); added++;
+      }
+    }
+
+    // Shadow DOM aperti
+    const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+    for (const el of all) {
+      if (el.shadowRoot) collectFields(el.shadowRoot, acc);
+      if (el.tagName === 'IFRAME') {
+        try {
+          const doc = el.contentDocument;
+          if (doc) collectFields(doc, acc); // solo same-origin (altrimenti lancia / è null)
+        } catch (_) { /* cross-origin: lo gestisce la copia del content script nel frame (all_frames) */ }
+      }
+    }
+    return acc;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Caselle di consenso dell'ultimo step                               */
+  /*  Obbligatorie (termini, contratto, privacy, maggiore età) → spuntate */
+  /*  Marketing / profilazione → tolte (anche se il sito le preseleziona) */
+  /* ------------------------------------------------------------------ */
+
+  const RX_MARKETING = /\b(newsletter|sms|mms|email promozional|offerte commerciali|comunicazioni commerciali|finalita commerciali|marketing|promozional|promozioni|pubblicit|profilazione|profilati|abitudini|terze parti|partner|sondagg|advertising|commercial offers)\b/;
+  const RX_CONSENSO = /\b(dichiaro|dichiara|accetto|accetta|acconsento|ho letto|letto e|presa visione|preso visione|termini|condizioni|contratto|regolament|clausole|informativa|privacy|trattamento dei (miei )?dati|maggiorenne|maggiore eta|18 anni|veridicita|consapevole|accetto il|accetto i|accetto le|terms|conditions)\b/;
+
+  function collectCheckboxes(root = document, acc = []) {
+    const list = root.querySelectorAll ? root.querySelectorAll('input[type="checkbox"]') : [];
+    for (const el of list) if (!acc.includes(el)) acc.push(el);
+    const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+    for (const el of all) {
+      if (el.shadowRoot) collectCheckboxes(el.shadowRoot, acc);
+      if (el.tagName === 'IFRAME') {
+        try { if (el.contentDocument) collectCheckboxes(el.contentDocument, acc); } catch (_) {}
+      }
+    }
+    return acc;
+  }
+
+  /** Spunta/toglie una casella passando dalla label (molti framework ignorano .checked impostato a mano). */
+  function setCheckbox(el, want) {
+    if (el.checked === want) return true;
+    const lbl = el.closest('label') || (el.id && el.getRootNode().querySelector?.(`label[for="${CSS.escape(el.id)}"]`));
+    const target = isVisible(el) ? el : (lbl || el);
+    try { realClick(target); } catch (_) {}
+    if (el.checked !== want) {
+      try {
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'checked').set;
+        setter.call(el, want);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      } catch (_) {}
+    }
+    return el.checked === want;
+  }
+
+  async function fillConsents(profile) {
+    const accetta = profile.consensiObbligatori !== false;   // predefinito: sì
+    const marketing = profile.consensiMarketing !== false;   // predefinito: sì (newsletter lasciate attive)
+    if (!accetta && marketing) return 0;
+    let n = 0;
+    for (const el of collectCheckboxes()) {
+      if (el.disabled || el.readOnly) continue;
+      const lblRaw = `${labelTextFor(el)} ${el.closest('label, .form-check, .checkbox, li, div')?.textContent || ''}`.slice(0, 600);
+      const txt = norm(lblRaw + ' ' + (el.name || '') + ' ' + (el.id || ''));
+      if (!isVisible(el) && !isVisible(el.closest('label') || el)) continue;
+      if (RX_MARKETING.test(txt)) {                           // consensi commerciali: secondo la scelta nel popup
+        if (marketing && accetta && !el.checked && setCheckbox(el, true)) { n++; await sleep(80); }
+        else if (!marketing && el.checked && setCheckbox(el, false)) { n++; await sleep(80); }
+        continue;
+      }
+      if (!accetta || el.checked) continue;
+      const obbligatoria = el.required || el.getAttribute('aria-required') === 'true' || /\*/.test(lblRaw);
+      if (!obbligatoria && !RX_CONSENSO.test(txt)) continue;
+      if (setCheckbox(el, true)) { n++; await sleep(80); }
+    }
+    if (n) console.log(`[Compila Registrazione] consensi sistemati: ${n}`);
+    return n;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Descrittore testuale del campo                                     */
+  /* ------------------------------------------------------------------ */
+
+  function labelTextFor(el) {
+    const parts = [];
+    const doc = el.getRootNode();
+
+    // <label for="id"> — ignorata se l'id è duplicato nella pagina (es. Eurobet: tre input con id="select"),
+    // perché punterebbe all'etichetta sbagliata
+    if (el.id) {
+      try {
+        const sameId = doc.querySelectorAll(`[id="${CSS.escape(el.id)}"]`).length;
+        if (sameId <= 1) {
+          const lbls = doc.querySelectorAll(`label[for="${CSS.escape(el.id)}"]`);
+          lbls.forEach((l) => parts.push(l.textContent));
+        }
+      } catch (_) {}
+    }
+    // Select nascosto da select2/chosen: usa il testo del contenitore custom (placeholder/titolo)
+    if (el.tagName === 'SELECT') {
+      const c = enhancedSelectContainer(el);
+      if (c) parts.push(c.textContent);
+    }
+    // label genitore
+    const parentLabel = el.closest('label');
+    if (parentLabel) parts.push(parentLabel.textContent);
+
+    // aria-labelledby / aria-describedby
+    for (const attr of ['aria-labelledby', 'aria-describedby']) {
+      const ids = el.getAttribute(attr);
+      if (ids) ids.split(/\s+/).forEach((id) => {
+        const n = doc.getElementById ? doc.getElementById(id) : null;
+        if (n) parts.push(n.textContent);
+      });
+    }
+
+    // Etichetta "vicina": fratello precedente o contenitore con una sola riga di testo
+    const container = el.closest('.form-group, .form-field, .field, .input-group, .mat-form-field, .MuiFormControl-root, .v-input, .form-control-wrapper, div, li, td, p');
+    if (container && container !== el) {
+      const lbl = container.querySelector('label, legend, span.label, .label, .form-label, .control-label, mat-label');
+      if (lbl) parts.push(lbl.textContent);
+      // se il contenitore è piccolo, usa tutto il testo (esclusi select/option)
+      const txt = container.innerText || '';
+      if (txt.length < 80) parts.push(txt);
+    }
+    // Fratello precedente, ma MAI un altro controllo (un <select> conterrebbe il testo di tutte le opzioni)
+    let prev = el.previousElementSibling;
+    const interactive = 'select, input, textarea, button, option, datalist, ul, ol, a, [role="option"], [role="combobox"], [role="button"], [class*="select" i], [class*="dropdown" i]';
+    if (prev && !prev.matches(interactive) && !prev.querySelector?.(interactive)
+      && !prev.__crWidgetSelect && prev.children.length <= 1 && (prev.textContent || '').trim().length < 60) parts.push(prev.textContent);
+
+    return parts.join(' ');
+  }
+
+  /** Contesto di sezione: legend del fieldset + heading più vicino (es. "Dati di nascita"). */
+  function sectionContextFor(el) {
+    const parts = [];
+    const fs = el.closest('fieldset');
+    if (fs) {
+      const lg = fs.querySelector('legend');
+      if (lg) parts.push(lg.textContent);
+    }
+    // Risale fino a 4 livelli cercando un heading/strong immediatamente precedente
+    let node = el, depth = 0;
+    while (node && depth < 5) {
+      let sib = node.previousElementSibling;
+      let hops = 0;
+      while (sib && hops < 4) {
+        if (/^H[1-6]$/.test(sib.tagName) || sib.matches?.('legend, .section-title, .card-header, strong')) {
+          parts.push(sib.textContent);
+          break;
+        }
+        // Titolo scritto come semplice label/div sopra il gruppo (es. "Data di rilascio" sopra tre select):
+        // vale solo se NON contiene campi, altrimenti si prenderebbe l'etichetta del campo precedente
+        if (sib.matches?.('label, p, span, div, h7') && !sib.querySelector?.('input, select, textarea, button, [role="combobox"]')) {
+          const t = (sib.textContent || '').trim();
+          if (t && t.length <= 60) { parts.push(t); break; }
+        }
+        sib = sib.previousElementSibling; hops++;
+      }
+      node = node.parentElement; depth++;
+    }
+    return parts.join(' ');
+  }
+
+  function describe(el) {
+    const attrs = ['id', 'name', 'autocomplete', 'aria-label', 'placeholder', 'data-testid', 'data-test',
+      'data-cy', 'data-field', 'data-name', 'title', 'formcontrolname', 'ng-reflect-name', 'v-model', 'data-bind'];
+    const attrText = attrs.map((a) => el.getAttribute(a) || '').join(' ');
+    return {
+      el,
+      attrs: norm(attrText),
+      autocomplete: String(el.getAttribute('autocomplete') || '').toLowerCase().trim(), // token grezzi: 'given-name' resta intero
+      label: norm(labelTextFor(el) + (el.__crWidgetSelect ? ' ' + (el.textContent || '') : '')),
+      section: norm(sectionContextFor(el)),
+      type: el.tagName === 'INPUT' ? (el.type || 'text').toLowerCase() : el.tagName.toLowerCase(),
+      maxLength: el.maxLength > 0 ? el.maxLength : null
+    };
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Definizioni dei campi del profilo                                  */
+  /* ------------------------------------------------------------------ */
+
+  /**
+   * Ogni definizione:
+   *  key          → chiave nel profilo salvato
+   *  autocomplete → valori standard dell'attributo autocomplete (match forte)
+   *  match        → regex positive su attributi e label
+   *  exclude      → regex che annullano il match
+   *  context      → regex sul contesto (label+section) che aumenta/richiede il punteggio
+   *  antiContext  → regex sul contesto che penalizza (es. "nascita" per campi di residenza)
+   *  value(p, d)  → calcola il valore da inserire dato profilo p e descrittore d
+   *  kind         → 'text' | 'select' | 'radio' | 'date' | 'any'
+   */
+  const RX_NASCITA = /\b(nascita|nato|nata|birth|born|natal)\b/;
+  const RX_RILASCIO = /\b(rilascio|rilasciato|rilasciata|emissione|emesso|issue|issued|issuing|release|released|emission)\b/;
+  const RX_SCADENZA = /\b(scadenza|scade|scad|validita|valido|expiry|expiration|expire|expires|valid)\b/;
+  const RX_DOC_DATES = new RegExp(RX_RILASCIO.source + '|' + RX_SCADENZA.source);
+
+  /** Parti (giorno/mese/anno) di una data salvata come "gg/mm/aaaa". */
+  function dateParts(str) {
+    const m = String(str || '').match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+    return m ? { g: m[1], m: m[2], a: m[3] } : null;
+  }
+
+  /** Genera le 3 definizioni giorno/mese/anno per una data del documento (rilascio o scadenza). */
+  function docDatePartDefs(prefix, ctx, storedKey) {
+    const exclOther = prefix === 'Rilascio' ? RX_SCADENZA : RX_RILASCIO;
+    return [
+      {
+        key: `giorno${prefix}`,
+        match: /\b(giorno|day|dd|gg)\b/,
+        context: ctx, requireContext: true, antiContext: new RegExp(RX_NASCITA.source + '|' + exclOther.source),
+        exclude: /\b(mese|month|anno|year)\b(?!.*\b(giorno|day)\b)/,
+        value: (p) => dateParts(p[storedKey])?.g
+      },
+      {
+        key: `mese${prefix}`,
+        match: /\b(mese|month|mm)\b/,
+        context: ctx, requireContext: true, antiContext: new RegExp(RX_NASCITA.source + '|' + exclOther.source),
+        exclude: /\b(giorno|day|anno|year)\b(?!.*\b(mese|month)\b)/,
+        value: (p, d) => { const dp = dateParts(p[storedKey]); return dp ? monthValueFor({ meseNascita: dp.m, meseNascitaTesto: MESI[parseInt(dp.m, 10) - 1] }, d) : ''; }
+      },
+      {
+        key: `anno${prefix}`,
+        match: /\b(anno|year|yyyy|aaaa)\b/,
+        context: ctx, requireContext: true, antiContext: new RegExp(RX_NASCITA.source + '|' + exclOther.source),
+        exclude: /\b(giorno|day|mese|month)\b(?!.*\b(anno|year)\b)/,
+        value: (p) => dateParts(p[storedKey])?.a
+      }
+    ];
+  }
+  const RX_RESIDENZA = /\b(residenza|residente|domicilio|indirizzo|address|recapito|abitazione|spedizione|shipping|billing|fatturazione)\b/;
+
+  const FIELD_DEFS = [
+    {
+      key: 'nome',
+      autocomplete: ['given-name'],
+      match: /\b(nome|first ?name|firstname|given ?name|fname|forename|prenom|name)\b/,
+      exclude: /\b(cognome|surname|last ?name|utente|username|user ?name|azienda|company|societa|ragione|nome e cognome|full ?name|display ?name|nick|banca|carta|card|comune|citta|via|strada|titolare|intestatario)\b/,
+      value: (p) => p.nome
+    },
+    {
+      key: 'cognome',
+      autocomplete: ['family-name'],
+      match: /\b(cognome|surname|last ?name|lastname|family ?name|lname)\b/,
+      exclude: /\b(nome e cognome|full ?name|titolare|intestatario)\b/,
+      value: (p) => p.cognome
+    },
+    {
+      key: 'nomeCompleto',
+      autocomplete: ['name'],
+      match: /\b(nome e cognome|nome completo|full ?name|fullname|nominativo|display ?name)\b/,
+      exclude: /\b(utente|username|azienda|company|banca|carta|card)\b/,
+      value: (p) => [p.nome, p.cognome].filter(Boolean).join(' ')
+    },
+    {
+      key: 'codiceFiscale',
+      match: /\b(codice fiscale|cod fiscale|cod fisc|codfisc|codicefiscale|fiscal ?code|tax ?code|taxcode|\bcf\b|cf ?input|cf ?field|campo ?cf|c f|fiscale|ssn|nin)\b/,
+      exclude: /\b(partita|iva|vat|azienda|company)\b/,
+      value: (p) => p.codiceFiscale
+    },
+    {
+      key: 'sesso',
+      autocomplete: ['sex'],
+      match: /\b(sesso|genere|gender|sex|maschio|maschile|femmina|femminile|uomo|donna|male|female)\b/,
+      value: (p) => p.sesso
+    },
+
+    /* --- Data di nascita --- */
+    {
+      key: 'dataNascita',
+      autocomplete: ['bday'],
+      match: /\b(data di nascita|data nascita|datanascita|birth ?date|birthdate|date of birth|dob|bday|born on|nato il|nata il)\b/,
+      kind: 'date',
+      antiContext: RX_DOC_DATES,
+      value: (p, d) => buildDateValue(p, d)
+    },
+    {
+      key: 'giornoNascita',
+      autocomplete: ['bday-day'],
+      match: /\b(giorno|day|dd|gg)\b/,
+      context: RX_NASCITA,
+      antiContext: RX_DOC_DATES,
+      exclude: /\b(mese|month|anno|year)\b(?!.*\b(giorno|day)\b)/,
+      value: (p) => p.giornoNascita
+    },
+    {
+      key: 'meseNascita',
+      autocomplete: ['bday-month'],
+      match: /\b(mese|month|mm)\b/,
+      context: RX_NASCITA,
+      antiContext: RX_DOC_DATES,
+      exclude: /\b(giorno|day|anno|year)\b(?!.*\b(mese|month)\b)/,
+      value: (p, d) => monthValueFor(p, d)
+    },
+    {
+      key: 'annoNascita',
+      autocomplete: ['bday-year'],
+      match: /\b(anno|year|yyyy|aaaa)\b/,
+      context: RX_NASCITA,
+      antiContext: RX_DOC_DATES,
+      exclude: /\b(giorno|day|mese|month|carta|card)\b(?!.*\b(anno|year)\b)/,
+      value: (p) => p.annoNascita
+    },
+    // Date del documento divise in giorno/mese/anno (es. tre select per rilascio e tre per scadenza)
+    ...docDatePartDefs('Rilascio', RX_RILASCIO, 'dataRilascio'),
+    ...docDatePartDefs('Scadenza', RX_SCADENZA, 'dataScadenza'),
+
+    /* --- Luogo di nascita --- */
+    {
+      key: 'comuneNascita',
+      match: /\b(comune|citta|city|luogo|place|localita|town|birthplace)\b/,
+      context: RX_NASCITA,
+      requireContext: true,
+      exclude: /\b(provincia|province|prov|stato|nazione|country|estero|cap|zip)\b|rilasc|emission|emess|issue|issued|issuing/,
+      value: (p) => p.comuneNascita
+    },
+    {
+      key: 'provinciaNascita',
+      match: /\b(provincia|province|prov|pr|sigla)\b/,
+      context: RX_NASCITA,
+      requireContext: true,
+      exclude: /\b(stato|nazione|country|estero)\b|rilasc|emission|emess|issue|issued|issuing/,
+      value: (p, d) => provinceValueFor(p.provinciaNascitaSigla, p.provinciaNascita, d)
+    },
+    {
+      key: 'statoNascita',
+      match: /\b(stato|nazione|paese|country|nation)\b/,
+      context: RX_NASCITA,
+      requireContext: true,
+      value: (p) => p.statoNascita || 'Italia'
+    },
+
+    /* --- Residenza --- */
+    {
+      key: 'via',
+      autocomplete: ['street-address', 'address-line1'],
+      match: /\b(via|strada|indirizzo|address|street|piazza|toponimo|address ?line ?1|addr1|address1|residenza)\b/,
+      antiContext: RX_NASCITA,
+      exclude: /\b(civico|numero|number|cap|zip|postal|email|mail|comune|citta|city|provincia|province|prov|stato|country|nazione|ip|mac|2|line ?2|note|tipo)\b|rilasc|emission|emess|issue|issued|issuing/,
+      value: (p) => p.via
+    },
+    {
+      // Campo unico che chiede via E numero civico insieme ("Indirizzo (Via e Numero Civico)")
+      key: 'indirizzoCompleto',
+      match: /\b(indirizzo|via|piazza|street|address|toponimo)\b/,
+      requireAlso: /\b(civico|numero|numero civico|n civico|number|house ?number|street ?number)\b/,
+      antiContext: RX_NASCITA,
+      exclude: /\b(cap|zip|postal|email|mail|comune|citta|city|provincia|province|stato|nazione|country|telefono|phone|cell|documento|carta|card|iban|conto|fattura|spedizione)\b/,
+      value: (p) => [p.via, p.civico].filter(Boolean).join(' ')
+    },
+    {
+      key: 'civico',
+      match: /\b(civico|numero civico|n civico|num civico|house ?number|street ?number|building ?number|n civ|ncivico|\bnum\b|\bn\b|\bnr\b|address ?line ?2|addr2|address2)\b/,
+      antiContext: RX_NASCITA,
+      exclude: /\b(telefono|phone|cell|carta|card|cap|zip|interno|scala|piano|tessera|documento|iban|conto)\b/,
+      value: (p) => p.civico
+    },
+    {
+      key: 'cap',
+      autocomplete: ['postal-code'],
+      match: /\b(cap|c a p|codice postale|cod postale|postal ?code|postcode|zip ?code|zip|codice avviamento)\b/,
+      antiContext: RX_NASCITA,
+      exclude: /\b(capitale|capacity|captcha|capo|nascita)\b/,
+      value: (p) => p.cap
+    },
+    {
+      key: 'comuneResidenza',
+      autocomplete: ['address-level2'],
+      match: /\b(comune|citta|city|localita|town|paese|comune di residenza|comune residenza)\b/,
+      antiContext: RX_NASCITA,
+      exclude: /\b(provincia|province|prov|stato|nazione|country|estero|cap|zip|nascita|birth)\b|rilasc|emission|emess|issue|issued|issuing/,
+      value: (p) => p.comuneResidenza
+    },
+    {
+      key: 'provinciaResidenza',
+      autocomplete: ['address-level1'],
+      match: /\b(provincia|province|prov|pr|sigla|regione|state|region)\b/,
+      antiContext: RX_NASCITA,
+      exclude: /\b(stato civile|nazione|country|estero|nascita|birth)\b|rilasc|emission|emess|issue|issued|issuing/,
+      value: (p, d) => provinceValueFor(p.provinciaResidenzaSigla, p.provinciaResidenza, d)
+    },
+    {
+      key: 'statoResidenza',
+      autocomplete: ['country', 'country-name'],
+      match: /\b(stato|nazione|paese|country|nation)\b/,
+      antiContext: RX_NASCITA,
+      exclude: /\b(stato civile|civile|marital|nascita|birth)\b|rilasc|emission|emess|issue|issued|issuing/,
+      value: () => 'Italia'
+    },
+
+    /* --- Documento d'identità --- */
+    {
+      key: 'tipoDocumento',
+      match: /\b(tipo di documento|tipo documento|tipodocumento|tipo doc|document ?type|doc ?type|id ?type|tipologia documento|documento di identita|documento d identita|documento)\b/,
+      exclude: /\b(numero|number|rilascio|rilasciato|scadenza|expiry|issued|issue|carica|upload|file|fronte|retro|nazionalita|nationality)\b/,
+      value: (p) => p.tipoDocumento
+    },
+    {
+      key: 'numeroDocumento',
+      match: /\b(numero documento|numero di documento|numero del documento|num documento|n documento|nr documento|numerodocumento|document ?number|doc ?number|id ?number|numero carta|numero patente|numero passaporto|numero identita|doc num|docnum|docnumber)\b/,
+      exclude: /\b(telefono|phone|cell|carta di credito|credit|card number|cvv|iban|conto)\b/,
+      value: (p) => p.numeroDocumento
+    },
+    {
+      key: 'rilasciatoDa',
+      match: /\b(rilasciato da|rilasciata da|rilasciato|rilascio ente|ente di rilascio|ente rilascio|ente emittente|ente emettitore|emettitore|emittente|autorita di rilascio|autorita|emesso da|issued by|issuer|issuing ?authority|issuing ?body|luogo di rilascio|luogo di emissione|luogo emissione|place of issue|rilasciatoda|enterilascio|document release place)\b/,
+      exclude: /\b(data|date|nazion|nation|country|paese|stato)\b/,
+      value: (p) => p.rilasciatoDa
+    },
+    {
+      key: 'nazionalitaRilascio',
+      match: /\b(nazionalita|nazionalita di rilascio|nazione di rilascio|paese di rilascio|stato di rilascio|cittadinanza|citizenship|nationality|issuing ?country|country of issue)\b/,
+      exclude: /\b(nascita|birth|residenza)\b/,
+      value: (p) => p.nazionalitaRilascio || 'Italia'
+    },
+    // Alcuni siti spezzano il luogo di rilascio in "Provincia di rilascio" + "Comune di rilascio":
+    // vanno riempiti con il comune che ha rilasciato il documento, MAI con quello di residenza.
+    {
+      key: 'comuneRilascio',
+      match: /\b(comune|citta|city|localita|town)\b/,
+      context: RX_RILASCIO,
+      requireContext: true,
+      exclude: /\b(provincia|province|prov|stato|nazione|country|estero|cap|zip|nascita|birth|residenza)\b/,
+      value: (p) => p.comuneRilascio || p.rilasciatoDa
+    },
+    {
+      key: 'provinciaRilascio',
+      match: /\b(provincia|province|prov|pr|sigla)\b/,
+      context: RX_RILASCIO,
+      requireContext: true,
+      exclude: /\b(stato|nazione|country|estero|nascita|birth|residenza)\b/,
+      value: (p, d) => provinceValueFor(p.provinciaRilascioSigla, p.provinciaRilascio, d)
+    },
+    {
+      key: 'dataRilascio',
+      match: /\b(data di rilascio|data rilascio|datarilascio|rilasciato il|rilasciata il|issue ?date|date of issue|issued on|data emissione|emesso il)\b/,
+      kind: 'date',
+      exclude: /\b(scadenza|expiry|expire|nascita|birth)\b/,
+      value: (p, d) => formatStoredDate(p.dataRilascio, d)
+    },
+    {
+      key: 'dataScadenza',
+      match: /\b(data di scadenza|data scadenza|datascadenza|scadenza|scade il|valido fino|validita|expiry ?date|expiration ?date|expires|valid until|exp date)\b/,
+      kind: 'date',
+      exclude: /\b(rilascio|issue|nascita|birth|carta di credito|credit|card|cvv)\b/,
+      value: (p, d) => formatStoredDate(p.dataScadenza, d)
+    },
+
+    /* --- Contatti --- */
+    {
+      key: 'telefono',
+      autocomplete: ['tel', 'tel-national', 'mobile'],
+      match: /\b(telefono|tel|cellulare|cell|mobile|phone|telephone|numero di telefono|recapito telefonico|mobile ?number|phone ?number)\b/,
+      exclude: /\b(prefisso|prefix|pref|pre|country ?code|dial ?code|flag|fax|conferma|confirm|ripeti|repeat|otp|codice)\b/,
+      value: (p) => p.telefono
+    },
+    {
+      key: 'prefissoTelefono',
+      autocomplete: ['tel-country-code'],
+      match: /\b(prefisso|prefix|pref|dial ?code|country ?code|phone ?code|intl)\b/,
+      exclude: /\b(otp|cap|zip|postal)\b/,
+      value: (p, d) => {
+        if (d.type === 'select' || d.el.getAttribute('role') === 'combobox') return ['+39', 'Italia (+39)', 'Italia', 'IT', '39', '0039'];
+        if (d.maxLength && d.maxLength <= 3) return '39';
+        return '+39';
+      }
+    },
+    {
+      key: 'email',
+      autocomplete: ['email'],
+      match: /\b(e ?mail|posta elettronica|indirizzo email|email ?address|mail|pec)\b/,
+      exclude: /\b(conferma|confirm|ripeti|repeat|verifica|verify|re ?enter|reinserisci)\b/,
+      value: (p) => p.email
+    },
+    /* --- Credenziali generate --- */
+    {
+      key: 'username',
+      autocomplete: ['username', 'nickname'],
+      match: /\b(username|user ?name|nome utente|nomeutente|nickname|nick ?name|nick|alias|login|user ?id|userid|account name|screen ?name|soprannome)\b/,
+      exclude: /\b(e ?mail|password|pwd|conferma|confirm|ripeti|repeat)\b/,
+      value: (p) => p.__creds?.nickname
+    },
+    {
+      key: 'password',
+      autocomplete: ['new-password'],
+      match: /\b(password|passwd|pwd|parola chiave|parola d ordine|pass)\b/,
+      exclude: /\b(conferma|confirm|ripeti|repeat|verifica|verify|re ?enter|reinserisci|vecchia|old|attuale|current)\b/,
+      value: (p) => p.__creds?.password
+    },
+    {
+      key: 'passwordConferma',
+      match: /\b(conferma|confirm|ripeti|repeat|verifica|verify|re ?enter|reinserisci)\b.*\b(password|passwd|pwd|pass)\b|\b(password|passwd|pwd|pass)\b.*\b(conferma|confirm|ripeti|repeat|verifica|verify|2|bis)\b|\b(password2|pwd2|passconf|pwdconf|confpass|confirmpassword|password confirmation)\b/,
+      value: (p) => p.__creds?.password
+    },
+    {
+      key: 'emailConferma',
+      match: /\b(conferma|confirm|ripeti|repeat|verifica|verify|re ?enter|reinserisci)\b.*\b(e ?mail|mail)\b|\b(e ?mail|mail)\b.*\b(conferma|confirm|ripeti|repeat|verifica|verify)\b/,
+      value: (p) => p.email
+    },
+
+    /* --- Domanda di sicurezza / limite di deposito (tipici dei bookmaker ADM) --- */
+    {
+      key: 'domandaSegreta',
+      match: /\b(domanda segreta|domanda di sicurezza|domanda sicurezza|security ?question|secret ?question|domanda)\b/,
+      // "risposta" esclude solo se NON si parla anche di domanda (alcuni siti mettono entrambe nell'aria-label)
+      exclude: /^(?!.*\b(domanda|question)\b).*\b(risposta|answer)\b/,
+      kind: 'select',
+      value: () => '__FIRST_OPTION__' // qualsiasi domanda: conta solo la risposta
+    },
+    {
+      key: 'rispostaSegreta',
+      match: /\b(risposta segreta|risposta di sicurezza|risposta|security ?answer|secret ?answer|answer)\b/,
+      exclude: /\b(domanda|question)\b/,
+      value: (p) => p.rispostaSegreta
+    },
+    {
+      key: 'professione',
+      match: /\b(professione|occupazione|lavoro|impiego|attivita lavorativa|occupation|job|employment)\b/,
+      exclude: /\b(datore|azienda|societa|indirizzo)\b/,
+      value: (p) => p.professione
+    },
+    {
+      key: 'pep',
+      match: /\b(politicamente esposta|persona politicamente|pep|politically exposed)\b/,
+      value: (p) => (p.pepNo ? ['No', 'NO', 'N', '0', 'false'] : '')
+    },
+    {
+      // Periodicità del limite ("Imposta limite ricarica": Giornaliero / Settimanale / Mensile)
+      key: 'periodicitaLimite',
+      match: /\b(limite|limit|ricarica|deposito|deposit|balance|periodicita|periodo|period|frequenza|cadenza)\b/,
+      value: (p) => {
+        const scelta = norm(p.periodicitaLimite || 'Mensile');
+        if (/giornalier|daily|giorno/.test(scelta)) return ['Giornaliero', 'DD', 'Daily', 'Giorno', 'GG'];
+        if (/settiman|weekly/.test(scelta)) return ['Settimanale', 'WW', 'Weekly', 'Settimana'];
+        return ['Mensile', 'MM', 'Monthly', 'Mese'];
+      }
+    },
+    {
+      key: 'limiteDeposito',
+      match: /\b(limite di deposito|limite deposito|limite settimanale|limite di ricarica|limite ricarica|deposit ?limit|balance ?limit|limite|limit|importo|amount)\b/,
+      context: /\b(limite|limit|ricarica|deposito|deposit|balance|gioco|gaming)\b/,
+      requireContext: true,
+      exclude: /\b(puntata|bet|perdita|loss|sessione|session|tempo|time|promo|codice|bonus)\b/,
+      value: (p) => p.limiteDeposito
+    }
+  ];
+
+  /* ------------------------------------------------------------------ */
+  /*  Helper per valori composti (data, mese, provincia)                 */
+  /* ------------------------------------------------------------------ */
+
+  function buildDateValue(p, d) {
+    const { giornoNascita: g, meseNascita: m, annoNascita: a } = p;
+    if (!g || !m || !a) return '';
+    if (d.type === 'date') return `${a}-${m}-${g}`; // input type=date richiede ISO
+    // Prova a dedurre il formato dal placeholder/title NON normalizzato (es. "gg/mm/aaaa", "dd-mm-yyyy", "yyyy-mm-dd")
+    const raw = ((d.el.getAttribute('placeholder') || '') + ' ' + (d.el.getAttribute('title') || '') + ' ' + (d.el.getAttribute('data-format') || '')).toLowerCase();
+    if (/(yyyy|aaaa)[\s\-/.]*mm[\s\-/.]*(dd|gg)/.test(raw)) {
+      const sep = (raw.match(/(?:yyyy|aaaa)([\-/.])mm/) || [])[1] || '-';
+      return `${a}${sep}${m}${sep}${g}`;
+    }
+    const sep = (raw.match(/(?:gg|dd)([\-/.])mm/) || [])[1] || '/';
+    return `${g}${sep}${m}${sep}${a}`;
+  }
+
+  /** Converte una data salvata come "gg/mm/aaaa" nel formato richiesto dal campo. */
+  function formatStoredDate(str, d) {
+    const m = String(str || '').match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+    if (!m) return str || '';
+    const [, g, mm, a] = m;
+    return buildDateValue({ giornoNascita: g, meseNascita: mm, annoNascita: a }, d);
+  }
+
+  function monthValueFor(p, d) {
+    // Per select/combobox proveremo più candidati; per input testo decidiamo in base al maxlength/placeholder
+    if (d.type === 'select' || d.el.getAttribute('role') === 'combobox' || d.el.__crWidgetSelect) {
+      return [p.meseNascita, String(parseInt(p.meseNascita, 10)), p.meseNascitaTesto];
+    }
+    if (d.maxLength === 2 || /\bmm\b/.test(d.attrs)) return p.meseNascita;
+    if (/testo|text|nome del mese|month name/.test(d.attrs + d.label)) return p.meseNascitaTesto;
+    return p.meseNascita;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Tabella comuni → provincia (comuni.json, ~7900 comuni)              */
+  /*  Serve per dedurre la "Provincia di rilascio" dal comune che ha      */
+  /*  rilasciato il documento, e per completare provincia di nascita /    */
+  /*  residenza quando nel profilo è stato scritto solo il comune.        */
+  /* ------------------------------------------------------------------ */
+  let comuniPromise = null;
+  function loadComuni() {
+    if (comuniPromise) return comuniPromise;
+    comuniPromise = (async () => {
+      if (window.__CR_COMUNI) return window.__CR_COMUNI;           // app Android: iniettata dal bridge
+      try {                                                        // via background: aggira la CSP della pagina
+        const r = await chrome.runtime.sendMessage({ type: 'GET_COMUNI' });
+        if (r && r.comuni) return r;
+      } catch (_) { /* nessun background (Android) o service worker addormentato */ }
+      try {
+        const r = await fetch(chrome.runtime.getURL('comuni.json'));
+        if (r.ok) return await r.json();
+      } catch (_) { /* risorsa non accessibile da questo frame */ }
+      return null;
+    })();
+    return comuniPromise;
+  }
+
+  /** Normalizzazione identica a quella usata per generare le chiavi di comuni.json. */
+  function normComune(s) {
+    return String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '')
+      .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  }
+  // "Comune di Potenza Picena", "Questura di Macerata", "Municipio Roma III" → nome del comune
+  const RX_ENTE = /^(comune|citta|municipio|questura|prefettura|anagrafe|ufficio anagrafe|ambasciata|consolato|sindaco)\s+(di|del|della|dello|dei|d)?\s*/;
+  function siglaProvinciaDi(nome, tab) {
+    if (!nome || !tab || !tab.comuni) return '';
+    const k = normComune(nome);
+    return tab.comuni[k] || tab.comuni[k.replace(RX_ENTE, '').trim()] || '';
+  }
+
+  /**
+   * Completa nel profilo le province mancanti: dal comune quando manca tutto,
+   * oppure il nome esteso dalla sigla (e viceversa) quando ne è scritta solo una.
+   */
+  async function enrichProvinces(profile) {
+    const need = [
+      ['Rilascio', profile.comuneRilascio || profile.rilasciatoDa],
+      ['Nascita', profile.comuneNascita],
+      ['Residenza', profile.comuneResidenza]
+    ].filter(([suf]) => !profile['provincia' + suf + 'Sigla'] || !profile['provincia' + suf]);
+    if (!need.length) return;
+    const tab = await loadComuni();
+    if (!tab) return;
+    for (const [suf, comune] of need) {
+      const kSigla = 'provincia' + suf + 'Sigla', kNome = 'provincia' + suf;
+      if (!profile[kSigla] && !profile[kNome] && comune) {
+        const sigla = siglaProvinciaDi(comune, tab);
+        if (sigla) {
+          profile[kSigla] = sigla;
+          profile[kNome] = tab.province[sigla] || '';
+          console.log(`[Compila Registrazione] provincia ${suf.toLowerCase()} dedotta da "${comune}" → ${sigla} (${profile[kNome]})`);
+          continue;
+        }
+      }
+      // Solo la sigla (o solo il nome) scritta a mano nel popup: completa l'altra forma,
+      // perché alcune select elencano "Macerata" e altre "MC".
+      if (profile[kSigla] && !profile[kNome]) profile[kNome] = tab.province[profile[kSigla].toUpperCase()] || '';
+      else if (profile[kNome] && !profile[kSigla]) {
+        const n = normComune(profile[kNome]);
+        profile[kSigla] = Object.keys(tab.province).find((s) => normComune(tab.province[s]) === n) || '';
+      }
+    }
+  }
+
+  function provinceValueFor(sigla, estesa, d) {
+    if (d.type === 'select' || d.el.getAttribute('role') === 'combobox' || d.el.__crWidgetSelect) return [sigla, estesa];
+    const hint = d.attrs + ' ' + d.label;
+    if (d.maxLength === 2 || /\bsigla\b|\babbr\b|\bcode\b|\bpr\b|\(2\)|due lettere/.test(hint)) return sigla;
+    if (/estes|complet|nome|name|full/.test(hint)) return estesa;
+    return sigla || estesa; // default: sigla (più comune nei form italiani)
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Scoring: assegna ad ogni campo la definizione migliore              */
+  /* ------------------------------------------------------------------ */
+
+  /** Vero se il campo sta in un riquadro di ACCESSO (non di registrazione). */
+  function isLoginContext(el) {
+    // Nomi classici dei campi di accesso (Spring Security, ASP.NET, ecc.)
+    const idname = norm(`${el.name || ''} ${el.id || ''}`);
+    if (/\bj (username|password)\b|\blogin\b|\bsignin\b|\blogon\b/.test(idname)) return true;
+    let node = el.closest('form');
+    if (!node) { node = el; for (let i = 0; i < 4 && node.parentElement; i++) node = node.parentElement; }
+    const txt = norm(node.innerText || node.textContent || '').slice(0, 500);
+
+    // Segnali di REGISTRAZIONE: bastano a escludere il dubbio (il link "hai già un account? login"
+    // sta proprio nei form di registrazione, quindi conta come segnale di registrazione)
+    const signup = /\b(registr|crea (un |il tuo )?(conto|account)|iscriviti|sign ?up|conferma password|ripeti password|ripeti email|dati di accesso|hai gia un account|scegli un nome utente|scegli uno username|domanda di sicurezza|domanda segreta|risposta segreta|codice fiscale|data di nascita)\b/.test(txt);
+    if (signup) return false;
+
+    // Un form di accesso ha pochi campi: utente + password (+ eventuale "ricordami")
+    const fields = Array.from(node.querySelectorAll('input, select, textarea'))
+      .filter((i) => !/^(hidden|checkbox|submit|button|image)$/i.test(i.type || '') && isVisible(i));
+    if (fields.length > 3) return false;
+
+    return /\b(accedi|login|entra|sign in|recupera password|password dimenticata|hai dimenticato|recupera credenziali)\b/.test(txt);
+  }
+
+  function score(def, d) {
+    let s = 0;
+    const text = `${d.attrs} ${d.label}`;
+    const ctx = `${d.label} ${d.section}`;
+
+    // 1. autocomplete standard → match fortissimo
+    if (def.autocomplete && d.autocomplete) {
+      const tokens = d.autocomplete.split(/\s+/); // es. "section-x shipping given-name" → token singoli
+      const hit = def.autocomplete.some((a) => tokens.includes(a.toLowerCase()));
+      // ATTENZIONE: molti siti mettono autocomplete="new-password" su campi che password non sono
+      // (è un trucco per disattivare il riempimento del browser): fidarsi solo se il campo è davvero password
+      const pwdClaim = def.autocomplete.some((a) => /password/.test(a));
+      if (hit && (!pwdClaim || d.type === 'password')) s += 100;
+    }
+
+    // 2. attributi tecnici (id, name, data-*, placeholder, aria-label...)
+    if (def.match.test(d.attrs)) s += 50;
+    // 3. label/testo associato
+    if (def.match.test(d.label)) s += 40;
+
+    if (s === 0) return 0;
+
+    // Definizioni che valgono solo se la label chiede DUE dati insieme (via + civico)
+    if (def.requireAlso) {
+      if (!def.requireAlso.test(text)) return 0;
+      s += 60; // deve battere 'civico', che su quella label fa match da solo
+    }
+
+    // 4. esclusioni
+    if (def.exclude && def.exclude.test(text)) s -= 80;
+
+    // 5. contesto (nascita / residenza)
+    if (def.context) {
+      if (def.context.test(ctx) || def.context.test(d.attrs)) s += 30;
+      else if (def.requireContext) s -= 60;
+    }
+    if (def.antiContext && (def.antiContext.test(ctx) || def.antiContext.test(d.attrs))) s -= 50;
+
+    // 6. coerenza tipo
+    if (def.key === 'email' && d.type === 'email') s += 20;
+    if (def.key === 'telefono' && d.type === 'tel') s += 20;
+    if (def.kind === 'date' && d.type === 'date') s += 20;
+    if (d.type === 'radio' && def.key !== 'sesso') s -= 100;
+    // Campi di LOGIN (username/password in un riquadro "Accedi"): mai riempiti con credenziali nuove
+    if (['username', 'password', 'passwordConferma'].includes(def.key) && isLoginContext(d.el)) s -= 300;
+
+    // I campi password ricevono SOLO password; gli altri non ricevono mai password
+    if (d.type === 'password') s += def.key.startsWith('password') ? 40 : -200;
+    else if (def.key.startsWith('password')) s -= 30; // password in un campo non-password: solo se molto esplicito
+    // "username" su un input type=email è in realtà l'email di login
+    if (def.key === 'username' && d.type === 'email') s -= 100;
+    if (def.key === 'sesso' && (d.type === 'radio' || d.type === 'select' || d.el.getAttribute('role') === 'combobox')) s += 10;
+
+    // "Limite ricarica" può essere il PERIODO (Giornaliero/Settimanale/Mensile) o l'IMPORTO:
+    // decide il contenuto delle opzioni, non la label.
+    if (def.key === 'periodicitaLimite' || def.key === 'limiteDeposito') {
+      const opts = d.el.tagName === 'SELECT' ? Array.from(d.el.options).map((o) => o.text).join(' ') : '';
+      const isPeriodo = /giornalier|settiman|mensil|daily|weekly|monthly/i.test(opts);
+      if (def.key === 'periodicitaLimite') s += isPeriodo ? 60 : -300;
+      else if (isPeriodo) s -= 300;
+    }
+
+    return s;
+  }
+
+  /** Associa ad ogni campo la definizione migliore (senza calcolare i valori). */
+  function matchFields(fields) {
+    const matches = [];
+    for (const d of fields.map(describe)) {
+      let best = null, bestScore = 0;
+      for (const def of FIELD_DEFS) {
+        const sc = score(def, d);
+        if (sc > bestScore) { best = def; bestScore = sc; }
+      }
+      if (best && bestScore >= 40) matches.push({ d, def: best, score: bestScore });
+    }
+
+    // Euristica "step codice fiscale" (Lottomatica/GoldBet/Planetwin): comune/provincia/nazione SENZA contesto
+    // in una pagina che ha la data di nascita e NESSUN campo indirizzo (via/cap/civico) → sono dati di nascita.
+    const keys = new Set(matches.map((m) => m.def.key));
+    const hasBirth = ['dataNascita', 'giornoNascita', 'annoNascita'].some((k) => keys.has(k));
+    const hasAddress = ['via', 'cap', 'civico'].some((k) => keys.has(k));
+    const hasExplicitBirthPlace = ['comuneNascita', 'provinciaNascita'].some((k) => keys.has(k));
+    if (hasBirth && !hasAddress && !hasExplicitBirthPlace) {
+      const swap = { comuneResidenza: 'comuneNascita', provinciaResidenza: 'provinciaNascita', statoResidenza: 'statoNascita' };
+      for (const m of matches) {
+        const to = swap[m.def.key];
+        if (to && !RX_RESIDENZA.test(m.d.label + ' ' + m.d.section + ' ' + m.d.attrs)) {
+          m.def = FIELD_DEFS.find((f) => f.key === to);
+        }
+      }
+    }
+    return matches; // ordine del DOM → importante per gli step progressivi
+  }
+
+  function planFill(fields, profile) {
+    return matchFields(fields)
+      .map((m) => ({ ...m, value: m.def.value(profile, m.d) }))
+      .filter((m) => (Array.isArray(m.value) ? m.value.some(Boolean) : Boolean(m.value)));
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Scrape: legge i valori già presenti nella pagina → profilo          */
+  /* ------------------------------------------------------------------ */
+
+  function readFieldValue(el) {
+    if (el.tagName === 'SELECT') {
+      const o = el.options[el.selectedIndex];
+      return o && o.value ? { value: o.value, text: (o.textContent || '').trim() } : null;
+    }
+    if (el.type === 'radio') {
+      if (!el.checked) return null;
+      return { value: el.value, text: labelTextFor(el).trim() };
+    }
+    const v = (el.isContentEditable ? el.textContent : el.value) || '';
+    return v.trim() ? { value: v.trim(), text: v.trim() } : null;
+  }
+
+  function scrapePage() {
+    const out = {};
+    const MESI_ALL = [...MESI, ...MESI_EN];
+    for (const { d, def } of matchFields(collectFields())) {
+      const r = readFieldValue(d.el);
+      if (!r) continue;
+      const txt = r.text, val = r.value;
+      switch (def.key) {
+        case 'nome': case 'cognome': case 'codiceFiscale': case 'via': case 'civico': case 'cap':
+        case 'comuneNascita': case 'comuneResidenza': case 'telefono': case 'email':
+        case 'numeroDocumento': case 'rilasciatoDa': case 'nazionalitaRilascio': case 'comuneRilascio':
+          out[def.key] = txt; break;
+        case 'indirizzoCompleto': {
+          const m = txt.match(/^(.*?)[,\s]+(\d+[a-zA-Z\/]*)$/);
+          if (m) { out.via = m[1].trim(); out.civico = m[2]; } else out.via = txt;
+          break;
+        }
+        case 'nomeCompleto': {
+          const [n, ...c] = txt.split(/\s+/); out.nome ||= n; out.cognome ||= c.join(' '); break;
+        }
+        case 'sesso': {
+          const t = norm(txt + ' ' + val);
+          out.sesso = /\b(f|femmina|donna|female)\b/.test(t) ? 'F' : /\b(m|maschio|uomo|male)\b/.test(t) ? 'M' : ''; break;
+        }
+        case 'giornoNascita': out.giornoNascita = val.padStart(2, '0'); break;
+        case 'annoNascita': out.annoNascita = val; break;
+        case 'meseNascita': {
+          const idx = MESI_ALL.findIndex((m) => norm(txt).startsWith(m));
+          const n = idx >= 0 ? (idx % 12) + 1 : parseInt(val, 10);
+          if (n >= 1 && n <= 12) { out.meseNascita = String(n).padStart(2, '0'); out.meseNascitaTesto = MESI[n - 1][0].toUpperCase() + MESI[n - 1].slice(1); }
+          break;
+        }
+        case 'dataNascita': {
+          const m = txt.match(/(\d{4})-(\d{2})-(\d{2})/) || txt.match(/(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})/);
+          if (m) {
+            const iso = txt.includes('-') && m[1].length === 4;
+            out.giornoNascita = (iso ? m[3] : m[1]).padStart(2, '0');
+            out.meseNascita = m[2].padStart(2, '0');
+            out.annoNascita = iso ? m[1] : m[3];
+          }
+          break;
+        }
+        case 'provinciaNascita': case 'provinciaResidenza': case 'provinciaRilascio': {
+          const base = def.key;
+          const sigla = [val, txt].find((s) => /^[A-Za-z]{2}$/.test(s)) || (txt.match(/\(([A-Za-z]{2})\)/) || [])[1];
+          const estesa = [txt, val].find((s) => s.length > 2) || '';
+          if (sigla) out[base + 'Sigla'] = sigla.toUpperCase();
+          if (estesa) out[base] = estesa.replace(/\s*\([A-Za-z]{2}\)\s*$/, '');
+          break;
+        }
+        case 'tipoDocumento': {
+          const t = norm(txt);
+          out.tipoDocumento = /patente|licen/.test(t) ? 'Patente' : /passaporto|passport/.test(t) ? 'Passaporto' : /carta|identit|cie|\bci\b/.test(t) ? "Carta d'identità" : txt;
+          break;
+        }
+        case 'dataRilascio': case 'dataScadenza': {
+          const m = txt.match(/(\d{4})-(\d{2})-(\d{2})/);
+          out[def.key] = m ? `${m[3]}/${m[2]}/${m[1]}` : txt;
+          break;
+        }
+        case 'giornoRilascio': case 'giornoScadenza': case 'annoRilascio': case 'annoScadenza':
+        case 'meseRilascio': case 'meseScadenza': {
+          const which = def.key.endsWith('Rilascio') ? 'dataRilascio' : 'dataScadenza';
+          const parts = (out.__parts ||= {})[which] ||= {};
+          if (def.key.startsWith('mese')) {
+            const idx = MESI_ALL.findIndex((m) => norm(txt).startsWith(m));
+            const n = idx >= 0 ? (idx % 12) + 1 : parseInt(val, 10);
+            if (n >= 1 && n <= 12) parts.m = String(n).padStart(2, '0');
+          } else if (def.key.startsWith('giorno')) parts.g = val.padStart(2, '0');
+          else parts.a = val;
+          break;
+        }
+        default: break; // username/password/conferme: non vanno nel profilo
+      }
+    }
+    // Ricompone le date del documento lette da tre select separati
+    for (const [k, p] of Object.entries(out.__parts || {})) {
+      if (p.g && p.m && p.a) out[k] = `${p.g}/${p.m}/${p.a}`;
+    }
+    delete out.__parts;
+
+    // Pagine di sola lettura (schede anagrafiche, riepiloghi): i dati sono testo, non campi
+    const letti = scrapeTextPage();
+    for (const [k, v] of Object.entries(letti)) if (!out[k]) out[k] = v;
+    return out;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Lettura di una scheda anagrafica di SOLA LETTURA                    */
+  /*  (es. BetTools: "Nome" a capo "Sandra", "Codice fiscale" a capo…)    */
+  /*  Riconosce le etichette riga per riga, anche in "Etichetta: valore". */
+  /* ------------------------------------------------------------------ */
+
+  const MESI_ABBR = ['gen', 'feb', 'mar', 'apr', 'mag', 'giu', 'lug', 'ago', 'set', 'ott', 'nov', 'dic'];
+
+  /** "6 lug 2004", "06/07/2004", "2004-07-06" → {g,m,a} */
+  function parseDataLibera(txt) {
+    const t = String(txt || '').trim();
+    let m = t.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/);
+    if (m) return { g: m[1].padStart(2, '0'), m: m[2].padStart(2, '0'), a: m[3] };
+    m = t.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (m) return { g: m[3], m: m[2], a: m[1] };
+    m = t.match(/^(\d{1,2})\s+([a-zàèéìòù]{3,10})\.?\s+(\d{4})$/i);
+    if (m) {
+      const n = norm(m[2]).slice(0, 3);
+      const idx = MESI_ABBR.indexOf(n);
+      const idx2 = idx >= 0 ? idx : MESI.findIndex((x) => norm(x).startsWith(n));
+      if (idx2 >= 0) return { g: m[1].padStart(2, '0'), m: String(idx2 + 1).padStart(2, '0'), a: m[3] };
+    }
+    return null;
+  }
+
+  const CAMPI_TESTO = [
+    [/^nome$/, 'nome'],
+    [/^cognome$/, 'cognome'],
+    [/^(codice fiscale|cod fiscale|cf)$/, 'codiceFiscale'],
+    [/^(e ?mail|posta elettronica|indirizzo e ?mail)$/, 'email'],
+    [/^(telefono|cellulare|numero di telefono|recapito)$/, 'telefono'],
+    [/^(data di nascita|data nascita|nato il|nata il)$/, '@dataNascita'],
+    [/^(citta di nascita|comune di nascita|luogo di nascita|comune nascita)$/, 'comuneNascita'],
+    [/^(provincia di nascita|provincia nascita)$/, '@provinciaNascita'],
+    [/^(paese di nascita|stato di nascita|nazione di nascita)$/, 'statoNascita'],
+    [/^(indirizzo di residenza|indirizzo|via|residenza)$/, '@indirizzo'],
+    [/^(citta di residenza|comune di residenza|citta|comune)$/, 'comuneResidenza'],
+    [/^(cap di residenza|cap)$/, 'cap'],
+    [/^(provincia di residenza|provincia)$/, '@provinciaResidenza'],
+    [/^(professione|occupazione|lavoro)$/, 'professione'],
+    // documento (possono essercene più d'uno: si tiene quello che scade più tardi)
+    [/^(numero|numero documento|numero del documento|n documento)$/, '@docNumero'],
+    [/^(data rilascio|data di rilascio|rilasciato il)$/, '@docRilascio'],
+    [/^(data scadenza|data di scadenza|scade il)$/, '@docScadenza'],
+    [/^(luogo di rilascio|rilasciato da|ente di rilascio|comune di rilascio)$/, '@docLuogo'],
+    [/^(tipo di documento|tipo documento)$/, '@docTipo']
+  ];
+
+  const RX_TIPO_DOC = /(carta d identita|carta identita|c identita|cie|patente|passaporto)/;
+
+  function scrapeTextPage() {
+    const out = {};
+    let testo = '';
+    try { testo = document.body ? (document.body.innerText || document.body.textContent || '') : ''; } catch (_) { return out; }
+    const righe = testo.split('\n').map((r) => r.trim()).filter((r) => r && r.length < 120);
+    if (righe.length < 4) return out;
+
+    const isEtichetta = (r) => CAMPI_TESTO.some(([rx]) => rx.test(norm(r).replace(/[:*]+$/, '')));
+    const valori = []; // [chiave, valore] nell'ordine in cui compaiono
+    for (let i = 0; i < righe.length; i++) {
+      const riga = righe[i];
+      // "Etichetta: valore" sulla stessa riga
+      const inline = riga.match(/^([^:]{2,40}):\s*(.+)$/);
+      const etichetta = norm(inline ? inline[1] : riga).replace(/[:*]+$/, '').trim();
+      const def = CAMPI_TESTO.find(([rx]) => rx.test(etichetta));
+      if (!def) {
+        const t = norm(riga);
+        if (RX_TIPO_DOC.test(t) && t.length < 30) valori.push(['@docTipo', riga]);
+        continue;
+      }
+      let valore = inline ? inline[2].trim() : (righe[i + 1] || '').trim();
+      if (!inline) {
+        if (!valore || isEtichetta(valore)) continue; // etichetta senza valore
+        i++;
+      }
+      if (/^[-–—]+$/.test(valore)) continue; // "–" = non compilato
+      valori.push([def[1], valore]);
+    }
+    if (!valori.length) return out;
+
+    // Documenti: ogni "Numero" apre una scheda nuova
+    const docs = [];
+    let doc = null;
+    for (const [k, v] of valori) {
+      if (!k.startsWith('@doc')) {
+        if (!out[k] && !k.startsWith('@')) out[k] = v;
+        else if (k === '@dataNascita') {
+          const d = parseDataLibera(v);
+          if (d) {
+            out.giornoNascita = d.g; out.meseNascita = d.m; out.annoNascita = d.a;
+            out.meseNascitaTesto = MESI[parseInt(d.m, 10) - 1].replace(/^./, (c) => c.toUpperCase());
+          }
+        } else if (k === '@provinciaNascita' || k === '@provinciaResidenza') {
+          const base = k === '@provinciaNascita' ? 'provinciaNascita' : 'provinciaResidenza';
+          if (/^[A-Za-z]{2}$/.test(v)) out[base + 'Sigla'] = v.toUpperCase();
+          else if (v.length > 2) out[base] = v;
+        } else if (k === '@indirizzo') {
+          const m = v.match(/^(.*?)[,\s]+(\d+[a-zA-Z\/]*)$/);
+          if (m) { out.via = m[1].trim(); out.civico = m[2]; } else out.via = v;
+        }
+        continue;
+      }
+      if (k === '@docNumero') { doc = { numero: v }; docs.push(doc); continue; }
+      if (!doc) { doc = {}; docs.push(doc); }
+      if (k === '@docRilascio') doc.rilascio = v;
+      if (k === '@docScadenza') doc.scadenza = v;
+      if (k === '@docLuogo') doc.luogo = v;
+      if (k === '@docTipo') doc.tipo = v;
+    }
+    // il documento valido più a lungo è quello buono
+    const chiave = (d) => { const p = parseDataLibera(d.scadenza || ''); return p ? `${p.a}${p.m}${p.g}` : '0'; };
+    const best = docs.filter((d) => d.numero).sort((a, b) => chiave(b).localeCompare(chiave(a)))[0];
+    if (best) {
+      out.numeroDocumento = best.numero;
+      const r = parseDataLibera(best.rilascio || ''); if (r) out.dataRilascio = `${r.g}/${r.m}/${r.a}`;
+      const s = parseDataLibera(best.scadenza || ''); if (s) out.dataScadenza = `${s.g}/${s.m}/${s.a}`;
+      if (best.luogo) {
+        // "POTENZA PICENA — COMUNE" → comune + ente
+        const comune = best.luogo.split(/\s*[—–-]\s*/)[0].trim();
+        out.rilasciatoDa = comune;
+        out.comuneRilascio = comune;
+      }
+      const t = norm(best.tipo || testo.slice(0, 4000));
+      out.tipoDocumento = /patente/.test(t) ? 'Patente' : /passaporto|passport/.test(t) ? 'Passaporto' : "Carta d'identità";
+    }
+    // Sesso e data di nascita si ricavano dal codice fiscale se mancano
+    const cf = (out.codiceFiscale || '').toUpperCase();
+    if (/^[A-Z]{6}\d{2}[A-Z]\d{2}[A-Z]\d{3}[A-Z]$/.test(cf)) {
+      const giorno = parseInt(cf.slice(9, 11), 10);
+      out.sesso = giorno > 40 ? 'F' : 'M';
+      if (!out.annoNascita) {
+        const mese = 'ABCDEHLMPRST'.indexOf(cf[8]) + 1;
+        const aa = parseInt(cf.slice(6, 8), 10);
+        const anno = aa > 30 ? 1900 + aa : 2000 + aa;
+        if (mese > 0) {
+          out.giornoNascita = String(giorno > 40 ? giorno - 40 : giorno).padStart(2, '0');
+          out.meseNascita = String(mese).padStart(2, '0');
+          out.meseNascitaTesto = MESI[mese - 1].replace(/^./, (c) => c.toUpperCase());
+          out.annoNascita = String(anno);
+        }
+      }
+    }
+    return out;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Upload documento: assegna fronte/retro agli <input type="file">     */
+  /* ------------------------------------------------------------------ */
+
+  const DOCS_KEY = 'autofillDocs';
+
+  function dataUrlToFile(doc) {
+    const [meta, b64] = doc.dataUrl.split(',');
+    const mime = (meta.match(/data:([^;]+)/) || [])[1] || doc.type || 'application/octet-stream';
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new File([bytes], doc.name || 'documento', { type: mime, lastModified: Date.now() });
+  }
+
+  function collectFileInputs(root = document, acc = []) {
+    if (!root.querySelectorAll) return acc;
+    for (const el of root.querySelectorAll('input[type="file"]')) {
+      if (!el.disabled && !acc.includes(el)) acc.push(el);
+    }
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) collectFileInputs(el.shadowRoot, acc);
+      if (el.tagName === 'IFRAME') { try { if (el.contentDocument) collectFileInputs(el.contentDocument, acc); } catch (_) {} }
+    }
+    return acc;
+  }
+
+  function assignFiles(input, files) {
+    const dt = new DataTransfer();
+    files.forEach((f) => dt.items.add(f));
+    input.files = dt.files;
+    fire(input, 'input');
+    fire(input, 'change');
+    return input.files.length > 0;
+  }
+
+  async function uploadDocuments() {
+    const res = await chrome.storage.local.get(DOCS_KEY);
+    const docs = res[DOCS_KEY] || {};
+    const fronte = docs.fronte ? dataUrlToFile(docs.fronte) : null;
+    const retro = docs.retro ? dataUrlToFile(docs.retro) : null;
+    if (!fronte && !retro) return 0;
+
+    const inputs = collectFileInputs().filter((el) => {
+      const accept = norm(el.getAttribute('accept') || '');
+      if (accept && !/image|jpg|jpeg|png|gif|pdf|\*/.test(accept)) return false;
+      // Esclude upload palesemente di altro tipo (avatar, foto profilo, CV...)
+      const ctx = norm(describe(el).label + ' ' + describe(el).attrs);
+      return !/\b(avatar|profilo|profile|cv|curriculum|logo|foto profilo|selfie)\b/.test(ctx);
+    });
+    if (!inputs.length) return 0;
+
+    let n = 0;
+    const isRetro = (el) => /\b(retro|back|rear|verso|lato b|2)\b/.test(norm(describe(el).label + ' ' + describe(el).attrs));
+
+    if (inputs.length === 1) {
+      const el = inputs[0];
+      const files = el.multiple ? [fronte, retro].filter(Boolean) : [fronte || retro];
+      if (assignFiles(el, files)) n += files.length;
+    } else {
+      // Due o più input: cerca esplicitamente "retro"; altrimenti primo = fronte, secondo = retro
+      let retroInput = inputs.find(isRetro);
+      let fronteInput = inputs.find((el) => el !== retroInput);
+      if (!retroInput) { fronteInput = inputs[0]; retroInput = inputs[1]; }
+      if (fronte && fronteInput && assignFiles(fronteInput, [fronte])) n++;
+      await sleep(DELAY_MIN);
+      if (retro && retroInput && assignFiles(retroInput, [retro])) n++;
+    }
+    return n;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Scrittura "nativa" con bypass framework                            */
+  /* ------------------------------------------------------------------ */
+
+  function nativeSetter(el) {
+    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype
+      : el.tagName === 'SELECT' ? HTMLSelectElement.prototype
+        : HTMLInputElement.prototype;
+    const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+    return desc && desc.set;
+  }
+
+  function fire(el, type, init = {}) {
+    const base = { bubbles: true, cancelable: true, composed: true, ...init };
+    let ev;
+    if (type.startsWith('key')) ev = new KeyboardEvent(type, base);
+    else if (type === 'input') ev = new InputEvent(type, { ...base, inputType: 'insertText', data: init.data ?? null });
+    else if (type === 'focus' || type === 'blur') ev = new FocusEvent(type, { ...base, bubbles: false });
+    else ev = new Event(type, base);
+    el.dispatchEvent(ev);
+  }
+
+  /**
+   * Click "realistico": pointerdown → mousedown → pointerup → mouseup → click (+ mouseenter prima).
+   * Molti componenti React/Vue (es. Eurobet) selezionano l'opzione su onPointerDown, non su click.
+   */
+  function realClick(el) {
+    if (!el) return;
+    const base = { bubbles: true, cancelable: true, composed: true, button: 0, buttons: 1 };
+    const ptr = { ...base, pointerId: 1, pointerType: 'mouse', isPrimary: true };
+    const PE = typeof PointerEvent === 'function' ? PointerEvent : MouseEvent;
+    try { el.dispatchEvent(new MouseEvent('mouseover', base)); el.dispatchEvent(new MouseEvent('mouseenter', { ...base, bubbles: false })); } catch (_) {}
+    try { el.dispatchEvent(new PE('pointerdown', ptr)); } catch (_) {}
+    el.dispatchEvent(new MouseEvent('mousedown', base));
+    try { el.dispatchEvent(new PE('pointerup', { ...ptr, buttons: 0 })); } catch (_) {}
+    el.dispatchEvent(new MouseEvent('mouseup', { ...base, buttons: 0 }));
+    el.dispatchEvent(new MouseEvent('click', { ...base, buttons: 0 }));
+  }
+
+  /** Sequenza completa di eventi che simula la digitazione utente. */
+  function fireTypingSequence(el, value) {
+    const lastChar = String(value).slice(-1);
+    fire(el, 'keydown', { key: lastChar });
+    fire(el, 'keypress', { key: lastChar });
+    fire(el, 'input', { data: String(value) });
+    fire(el, 'keyup', { key: lastChar });
+    fire(el, 'change');
+  }
+
+  function setTextValue(el, value) {
+    el.focus();
+    fire(el, 'focus');
+    fire(el, 'focusin');
+
+    if (el.isContentEditable && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') {
+      el.textContent = value;
+      fire(el, 'input', { data: value });
+      fire(el, 'change');
+    } else {
+      const setter = nativeSetter(el);
+      // Prima svuota (alcuni framework ignorano un "input" se il valore non cambia)
+      if (setter) setter.call(el, ''); else el.value = '';
+      fire(el, 'input', { data: '' });
+      if (setter) setter.call(el, value); else el.value = value;
+      fireTypingSequence(el, value);
+    }
+
+    fire(el, 'blur');
+    fire(el, 'focusout');
+    el.blur();
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Gestori specializzati                                              */
+  /* ------------------------------------------------------------------ */
+
+  /** Candidati alternativi per il valore (es. mese "03" / "3" / "Marzo"; sesso "M"/"Maschio"). */
+  function candidatesFor(def, value) {
+    const list = Array.isArray(value) ? value.filter(Boolean) : [value];
+    if (def.key === 'sesso') {
+      const v = norm(value);
+      if (v === 'm') return ['M', 'Maschio', 'Maschile', 'Uomo', 'Male', 'Man', 'Masculine', '1'];
+      if (v === 'f') return ['F', 'Femmina', 'Femminile', 'Donna', 'Female', 'Woman', 'Feminine', '2'];
+    }
+    if (def.key.startsWith('mese')) {
+      const n = parseInt(list[0], 10);
+      if (n >= 1 && n <= 12) list.push(MESI[n - 1], MESI_EN[n - 1], String(n).padStart(2, '0'), String(n));
+    }
+    if (def.key.startsWith('stato') || def.key === 'nazionalitaRilascio') list.push('Italia', 'Italy', 'Italiana', 'IT', 'ITA');
+    if (def.key === 'tipoDocumento') {
+      const v = norm(list[0]);
+      if (/carta|identita|\bci\b|cie/.test(v)) list.push("Carta d'identità", 'Carta di identità', 'Carta identità', "Carta d'identità elettronica", 'CIE', 'CI', 'Identity card', 'ID card');
+      else if (/patente|licen/.test(v)) list.push('Patente', 'Patente di guida', 'Driving licence', 'Driver license');
+      else if (/passaporto|passport/.test(v)) list.push('Passaporto', 'Passport');
+    }
+    return [...new Set(list.filter(Boolean))];
+  }
+
+  function fillSelect(el, def, value) {
+    const cands = candidatesFor(def, value);
+    const options = Array.from(el.options);
+    const found = findOption(options, cands);
+    if (!found) return false;
+    return commitSelect(el, found);
+  }
+
+  const isPlaceholderOption = (o) => !o.value || o.value === '-1' || o.value === '0' && /selez|scegli|select|choose|-{2,}/i.test(o.textContent)
+    || /^(seleziona|scegli|select|choose|-+|\.\.\.|)$/i.test((o.textContent || '').trim()) || o.disabled;
+
+  /** Cerca l'opzione migliore fra i candidati (match esatto → prefisso/contenimento → opzione contenuta nel candidato). */
+  function findOption(options, cands) {
+    if (cands.includes('__FIRST_OPTION__')) return options.find((o) => !isPlaceholderOption(o)) || null;
+    let found = null;
+    // 1) match esatto (loose) su value o text
+    for (const c of cands) {
+      found = options.find((o) => looseEquals(o.value, c) || looseEquals(o.textContent, c));
+      if (found) break;
+    }
+    // 2) match per prefisso/contenimento sul testo (es. "Roma (RM)", "Italia (+39)")
+    if (!found) {
+      for (const c of cands) {
+        const nc = norm(c);
+        if (nc.length < 2) continue;
+        found = options.find((o) => {
+          const t = norm(o.textContent), v = norm(o.value);
+          return t.startsWith(nc) || t.includes(` ${nc} `) || t.includes(`(${nc})`) || t.endsWith(` ${nc}`) || v.startsWith(nc);
+        });
+        if (found) break;
+      }
+    }
+    // 3) testo dell'opzione contenuto nel candidato (es. opzione "Comune" vs valore "Comune di Roma")
+    if (!found) {
+      for (const c of cands) {
+        const nc = norm(c);
+        found = options.find((o) => { const t = norm(o.textContent); return t.length >= 4 && !isPlaceholderOption(o) && nc.startsWith(t); });
+        if (found) break;
+      }
+    }
+    return found || null;
+  }
+
+  function commitSelect(el, found) {
+    try { el.focus(); } catch (_) {}
+    fire(el, 'focus');
+    const setter = nativeSetter(el);
+    if (setter) setter.call(el, found.value); else el.value = found.value;
+    el.selectedIndex = found.index;
+    fire(el, 'input');
+    fire(el, 'change');
+    fire(el, 'blur');
+    // Select "potenziato" (select2/chosen): avvisa anche la libreria via jQuery, se presente
+    const c = enhancedSelectContainer(el);
+    if (c) {
+      try { const $ = el.ownerDocument.defaultView.jQuery; if ($) $(el).trigger('change'); } catch (_) {}
+    }
+    return true;
+  }
+
+  /**
+   * Select nascosto con UI select2/chosen e opzioni caricate via AJAX (William Hill "Comune di nascita"):
+   * apre la tendina custom, digita nella casella di ricerca, attende i risultati e clicca quello giusto.
+   */
+  async function fillEnhancedSelectViaUI(sel, def, value) {
+    const container = enhancedSelectContainer(sel);
+    if (!container) return false;
+    const cands = candidatesFor(def, value);
+    const toggle = container.querySelector('[role="combobox"], .select2-selection, .chosen-single, .selectize-input') || container;
+    for (const c of cands) {
+      realClick(toggle);
+      await sleep(DROPDOWN_WAIT);
+      // Casella di ricerca: dentro il dropdown (spesso appeso al body) o l'elemento attivo
+      const doc = sel.ownerDocument;
+      let search = doc.querySelector('.select2-container--open .select2-search__field, .select2-dropdown .select2-search__field, .chosen-container-active .chosen-search-input, .selectize-dropdown.active input, [role="listbox"] input, .select2-search__field');
+      if (!search && doc.activeElement && doc.activeElement.tagName === 'INPUT' && doc.activeElement !== sel) search = doc.activeElement;
+      if (search) {
+        setTextValueNoBlur(search, c);
+        await sleep(DROPDOWN_WAIT + 400); // AJAX
+      }
+      const opts = findDropdownOptions(search || toggle).filter((o) => !/nessun risultato|no results|searching|ricerca/i.test(o.textContent));
+      if (opts.length) {
+        const nc = norm(c);
+        const pick = opts.find((o) => looseEquals(o.textContent, c))
+          || opts.find((o) => norm(o.textContent).startsWith(nc))
+          || opts.find((o) => norm(o.textContent).includes(`(${nc})`))
+          || opts.find((o) => norm(o.textContent).includes(nc))
+          || (opts.length === 1 ? opts[0] : null);
+        if (pick) {
+          realClick(pick);
+          await sleep(150);
+          if (sel.value || !isPlaceholderOption(sel.options[sel.selectedIndex] || { value: '' })) return true;
+          // alcune UI aggiornano solo il testo visibile: consideriamo riuscito se il contenitore mostra il valore
+          if (norm(container.textContent).includes(nc.slice(0, 4))) return true;
+        }
+      }
+      // chiudi la tendina prima del prossimo tentativo
+      fire(search || toggle, 'keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27 });
+      await sleep(80);
+    }
+    return false;
+  }
+
+  /** Input readonly + lista di opzioni custom (Eurobet): clicca il campo, poi l'opzione giusta. */
+  async function fillCustomSelectToggle(el, def, value) {
+    const cands = candidatesFor(def, value);
+    const container = el.closest('.forms__input-select, .custom-select, .dropdown, .select-wrapper') || el.parentElement;
+    const listOptions = () => Array.from(container.querySelectorAll('[role="option"], li, .option')).filter((o) => (o.textContent || '').trim());
+    // Apri SEMPRE la tendina come farebbe l'utente: focus + click sull'input (il componente entra in stato "aperto")
+    try { el.focus(); } catch (_) {}
+    fire(el, 'focus'); fire(el, 'focusin');
+    realClick(el);
+    await sleep(DROPDOWN_WAIT);
+    let opts = listOptions();
+    if (!opts.length) opts = findDropdownOptions(el);
+    if (!opts.length) return false;
+    for (const c of cands) {
+      const nc = norm(c);
+      const pick = opts.find((o) => looseEquals(o.textContent, c) || looseEquals(o.getAttribute('value') || '', c))
+        || opts.find((o) => norm(o.textContent).startsWith(nc))
+        || opts.find((o) => norm(o.textContent).includes(`(${nc})`) || norm(o.textContent).includes(nc));
+      if (pick) {
+        pick.scrollIntoView?.({ block: 'nearest' });
+        realClick(pick);
+        await sleep(200);
+        if (el.value) { fire(el, 'blur'); return true; }
+        // fallback: imposta direttamente il valore e scatena change
+        const setter = nativeSetter(el); if (setter) setter.call(el, pick.textContent.trim()); else el.value = pick.textContent.trim();
+        fire(el, 'input'); fire(el, 'change');
+        return true;
+      }
+    }
+    fire(el, 'keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27 });
+    return false;
+  }
+
+  /**
+   * Widget "select" puro (div cliccabile senza input/select, es. bet365 svn-FieldSelect):
+   * click reale → compare una lista → clicca l'opzione che corrisponde al valore.
+   */
+  /** Evidenzia un campo che l'utente deve completare a mano (siti che rifiutano i click simulati). */
+  function markManual(el, label) {
+    try {
+      el.style.outline = '3px solid #f59e0b';
+      el.style.outlineOffset = '2px';
+      el.scrollIntoView?.({ block: 'center' });
+    } catch (_) {}
+    (window.__crManualFields ||= []).push(label);
+  }
+
+  async function fillWidgetSelect(el, def, value) {
+    const cands = candidatesFor(def, value);
+    const origText = (el.textContent || '').trim();
+    const doc = el.ownerDocument;
+    const changed = () => (el.textContent || '').trim() !== origText;
+
+    // Selettore MIRATO per le voci di una tendina (scansionare tutto il DOM blocca le pagine pesanti)
+    const OPT_SEL = 'li, [role="option"], [class*="option" i], [class*="item" i], [class*="row" i]';
+    const MAX_OPTS = 400;
+    const textOk = (n) => { const t = (n.textContent || '').trim(); return t && t.length <= 60; };
+    const listOptions = () => {
+      const out = [];
+      for (const n of doc.querySelectorAll(OPT_SEL)) {
+        if (out.length >= MAX_OPTS) break;
+        if (n === el || n.contains(el) || !textOk(n)) continue;
+        if (n.querySelector('select, textarea, button')) continue;
+        const inner = n.querySelectorAll('input');
+        if (Array.from(inner).some((i) => !/^(radio|checkbox|hidden)$/i.test(i.type || '') && isVisible(i))) continue;
+        if (!isVisible(n)) continue;
+        out.push(n);
+      }
+      return out;
+    };
+
+    const before = new Set(listOptions()); // voci già visibili prima di aprire
+    const openAttempts = [
+      () => { try { el.focus(); } catch (_) {} realClick(el); },
+      () => { const c = el.firstElementChild; if (c) realClick(c); else realClick(el); }
+    ];
+
+    let sawOptions = false;
+    for (const open of openAttempts) {
+      open();
+      await sleep(DROPDOWN_WAIT + 150);
+      let opts = listOptions().filter((n) => !before.has(n));
+      if (!opts.length) opts = findDropdownOptions(el).filter((n) => textOk(n));
+      if (!opts.length) { fire(el, 'keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27 }); continue; }
+      sawOptions = true;
+
+      for (const c of cands) {
+        const nc = norm(c);
+        if (!nc) continue;
+        const matchers = [
+          (n) => looseEquals(n.textContent, c),
+          (n) => norm(n.textContent).startsWith(nc + ' ') || norm(n.textContent).startsWith(nc + '('),
+          (n) => norm(n.textContent).includes('(' + nc + ')'),
+          (n) => norm(n.textContent).endsWith(' ' + nc),   // "Ancona - AN"
+          (n) => norm(n.textContent).startsWith(nc),
+          (n) => norm(n.textContent).includes(nc)
+        ];
+        let pick = null;
+        for (const m of matchers) {
+          const found = opts.filter(m);
+          if (found.length) { pick = found.reduce((a, b) => (a.contains(b) ? b : a)); break; }
+        }
+        if (!pick) continue;
+        try { pick.scrollIntoView?.({ block: 'nearest' }); } catch (_) {}
+        const row = pick.closest('li, [role="option"]') || pick.parentElement?.closest('[class*="option" i]') || pick;
+        const radio = (row || pick).querySelector?.('input[type="radio"], input[type="checkbox"], input');
+        for (const target of [...new Set([pick, pick.parentElement, row, radio].filter(Boolean))]) {
+          realClick(target);
+          if (target === radio && !radio.checked) { try { radio.click(); } catch (_) {} }
+          await sleep(180);
+          if (changed()) return true;
+        }
+      }
+      fire(el, 'keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27 });
+      await sleep(120);
+    }
+
+    // Il sito rifiuta i click simulati (alcuni accettano solo eventi utente reali): lo segnaliamo
+    if (sawOptions) markManual(el, origText.replace(/^selez\w*\s+(la|il|lo)?\s*(tua|tuo)?\s*/i, '').slice(0, 30) || (def.key));
+    return false;
+  }
+
+  /** Combobox non-input (span/div, es. select2 senza select sorgente): apre, cerca, sceglie. */
+  async function fillWidgetCombobox(el, def, value) {
+    const cands = candidatesFor(def, value);
+    const doc = el.ownerDocument;
+    for (const c of cands) {
+      realClick(el);
+      await sleep(DROPDOWN_WAIT);
+      let search = doc.querySelector('.select2-container--open .select2-search__field, .select2-search__field, [role="listbox"] input, .dropdown-menu input, [role="dialog"] input[type="search"], input[type="search"]:focus');
+      if (!search && doc.activeElement && doc.activeElement.tagName === 'INPUT') search = doc.activeElement;
+      if (search) { setTextValueNoBlur(search, c); await sleep(DROPDOWN_WAIT + 400); }
+      const opts = findDropdownOptions(search || el).filter((o) => !/nessun risultato|no results|searching|ricerca/i.test(o.textContent));
+      const nc = norm(c);
+      const pick = opts.find((o) => looseEquals(o.textContent, c)) || opts.find((o) => norm(o.textContent).startsWith(nc)) || opts.find((o) => norm(o.textContent).includes(nc));
+      if (pick) {
+        realClick(pick);
+        await sleep(150);
+        return true;
+      }
+      fire(search || el, 'keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27 });
+      await sleep(80);
+    }
+    return false;
+  }
+
+  function fillRadio(el, def, value) {
+    const root = el.getRootNode();
+    const group = el.name ? Array.from(root.querySelectorAll(`input[type="radio"][name="${CSS.escape(el.name)}"]`)) : [el];
+    const cands = candidatesFor(def, value).map(norm);
+    // Confronto su value, poi su token di id/aria-label/data-* (Betfair: id="gender-male"), poi sulla label
+    const tokensOf = (r) => norm([r.value, r.id, r.getAttribute('aria-label'), r.getAttribute('data-value'), r.getAttribute('title')].join(' ')).split(' ');
+    const target = group.find((r) => cands.includes(norm(r.value)))
+      || group.find((r) => { const t = tokensOf(r); return cands.some((c) => c.length > 1 && t.includes(c)); })
+      || group.find((r) => {
+        const lbl = norm(labelTextFor(r));
+        return cands.some((c) => c.length > 1 && (lbl === c || lbl.startsWith(c + ' ') || lbl.includes(` ${c}`) || lbl.includes(` ${c} `)));
+      });
+    if (!target) return false;
+
+    // 1) Click sulla label associata (è ciò che fa l'utente con i radio custom: la label è l'elemento visibile)
+    let lbl = null;
+    if (target.id) { try { lbl = root.querySelector(`label[for="${CSS.escape(target.id)}"]`); } catch (_) {} }
+    if (!lbl) lbl = target.closest('label');
+    if (lbl) lbl.click();
+
+    // 2) Click diretto sull'input (funziona anche se display:none) se la label non ha avuto effetto
+    if (!target.checked) { try { target.focus(); } catch (_) {} target.click(); }
+
+    // 3) Fallback: forza checked + eventi
+    if (!target.checked) { target.checked = true; fire(target, 'input'); fire(target, 'change'); }
+
+    // Alcuni framework ascoltano il change anche se checked è già impostato dal click
+    fire(target, 'change');
+    return target.checked;
+  }
+
+  /** Trova la tendina di suggerimenti apparsa dopo la digitazione in un combobox. */
+  function findDropdownOptions(el) {
+    const roots = [el.getRootNode(), document];
+    const selectors = [
+      '[role="listbox"] [role="option"]', '[role="option"]',
+      '.autocomplete-item, .autocomplete__option, .suggestion, .suggestions li, .dropdown-item, .dropdown-menu li',
+      '.select2-results__option, .ui-menu-item, .mat-option, .mat-mdc-option, .v-list-item, .MuiAutocomplete-option, .el-select-dropdown__item, .ant-select-item-option, .ng-option, .vs__dropdown-option, .choices__item--selectable, .ts-dropdown .option, .tt-suggestion, .pac-item'
+    ];
+    // Se aria-controls / aria-owns punta a un listbox, usalo per primo
+    const ctrlId = el.getAttribute('aria-controls') || el.getAttribute('aria-owns') || el.getAttribute('list');
+    if (ctrlId) {
+      const box = document.getElementById(ctrlId) || el.getRootNode().getElementById?.(ctrlId);
+      if (box) {
+        const opts = Array.from(box.querySelectorAll('[role="option"], li, option, div')).filter((o) => isVisible(o) && (o.textContent || '').trim());
+        if (opts.length) return opts;
+      }
+    }
+    for (const root of roots) {
+      for (const sel of selectors) {
+        const opts = Array.from(root.querySelectorAll(sel)).filter((o) => isVisible(o) && (o.textContent || '').trim());
+        if (opts.length) return opts;
+      }
+    }
+    return [];
+  }
+
+  /** Gestione combobox / autocomplete custom (div, ul, datalist...). */
+  async function fillCombobox(el, def, value) {
+    const cands = candidatesFor(def, value);
+    for (const c of cands) {
+      setTextValueNoBlur(el, c);
+      await sleep(DROPDOWN_WAIT);
+      const opts = findDropdownOptions(el);
+      if (opts.length) {
+        const nc = norm(c);
+        const pick = opts.find((o) => looseEquals(o.textContent, c))
+          || opts.find((o) => norm(o.textContent).startsWith(nc))
+          || opts.find((o) => norm(o.textContent).includes(nc))
+          || opts[0];
+        pick.scrollIntoView?.({ block: 'nearest' });
+        realClick(pick);
+        await sleep(100);
+        if (el.value && norm(el.value).includes(nc.slice(0, 3))) return true;
+      }
+      // Fallback: ArrowDown + Enter
+      fire(el, 'keydown', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, which: 40 });
+      fire(el, 'keyup', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, which: 40 });
+      await sleep(80);
+      fire(el, 'keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13 });
+      fire(el, 'keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13 });
+      await sleep(100);
+      if (el.value) { fire(el, 'change'); fire(el, 'blur'); el.blur(); return true; }
+    }
+    // Se nessuna opzione è comparsa, lascia il testo digitato
+    fire(el, 'change'); fire(el, 'blur'); el.blur();
+    return Boolean(el.value);
+  }
+
+  /** Variante di setTextValue che non toglie il focus (necessario per far restare aperta la tendina). */
+  function setTextValueNoBlur(el, value) {
+    el.focus();
+    fire(el, 'focus');
+    const setter = nativeSetter(el);
+    if (setter) setter.call(el, ''); else el.value = '';
+    fire(el, 'input', { data: '' });
+    if (setter) setter.call(el, value); else el.value = value;
+    fireTypingSequence(el, value);
+  }
+
+  function isCombobox(el) {
+    const role = el.getAttribute('role');
+    return role === 'combobox' || el.getAttribute('aria-autocomplete') === 'list' || el.hasAttribute('list')
+      || el.getAttribute('aria-haspopup') === 'listbox' || /autocomplete|typeahead|combobox/.test(norm(el.className));
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Esecuzione                                                         */
+  /* ------------------------------------------------------------------ */
+
+  async function fillOne({ d, def, value }) {
+    const el = d.el;
+    try {
+      try { el.scrollIntoView?.({ block: 'center', behavior: 'instant' }); } catch (_) {}
+      if (el.tagName === 'SELECT') {
+        // Select con opzioni → nativo; select "potenziato" senza opzioni (AJAX) → via UI custom
+        const realOptions = Array.from(el.options).filter((o) => !isPlaceholderOption(o));
+        if (realOptions.length && fillSelect(el, def, value)) return true;
+        if (enhancedSelectContainer(el)) return await fillEnhancedSelectViaUI(el, def, value);
+        return false;
+      }
+      if (d.type === 'radio') return fillRadio(el, def, value);
+      if (el.__crWidgetSelect) return await fillWidgetSelect(el, def, value);
+      if (isCustomSelectToggle(el)) return await fillCustomSelectToggle(el, def, value);
+      if (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !el.isContentEditable && el.getAttribute('role') === 'combobox') {
+        return await fillWidgetCombobox(el, def, value);
+      }
+      if (isCombobox(el)) return await fillCombobox(el, def, Array.isArray(value) ? value : [value]);
+
+      const v = Array.isArray(value) ? value.find(Boolean) : value;
+      if (d.type === 'date') { setTextValue(el, v); return el.value === v; }
+      setTextValue(el, v);
+      return true;
+    } catch (err) {
+      console.warn('[Compila Registrazione] errore su campo', def.key, err);
+      return false;
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Generazione credenziali (nickname + password)                      */
+  /* ------------------------------------------------------------------ */
+
+  const HISTORY_KEY = 'autofillRegistrations';
+  const WORDS_A = ['rapido', 'blu', 'rosso', 'verde', 'nero', 'silver', 'gold', 'neo', 'super', 'mega', 'ultra', 'wild', 'dark', 'lucky', 'king', 'top'];
+  const WORDS_B = ['lupo', 'falco', 'tigre', 'leone', 'orso', 'drago', 'aquila', 'volpe', 'squalo', 'pantera', 'corvo', 'cobra', 'puma', 'jaguar', 'toro', 'cervo'];
+
+  function randInt(max) { // intero in [0, max) con crypto
+    const buf = new Uint32Array(1);
+    crypto.getRandomValues(buf);
+    return buf[0] % max;
+  }
+  const pick = (arr) => arr[randInt(arr.length)];
+
+  function generateNickname(p) {
+    const digits = String(1000 + randInt(9000)); // 4 cifre
+    if (p.nickStyle === 'words' || !p.nickBase) {
+      return `${pick(WORDS_A)}${pick(WORDS_B)}${digits}`;
+    }
+    return `${p.nickBase}${digits}`;
+  }
+
+  // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
+  // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
+  const SAFE_SYMBOLS = '!.,:;?+-';
+
+  function generatePassword(len, symbols) {
+    // Set senza caratteri ambigui (0/O, 1/l/I)
+    const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ', lower = 'abcdefghjkmnpqrstuvwxyz', nums = '23456789';
+    const sym = symbols === undefined || symbols === null ? SAFE_SYMBOLS : symbols; // '' = il sito li vieta
+    const alnum = upper + lower + nums;
+    const all = alnum + sym;
+    const chars = [pick(upper), pick(lower), pick(nums)];
+    if (sym) chars.push(pick(sym));
+    while (chars.length < len) chars.push(all[randInt(all.length)]);
+    // shuffle (Fisher–Yates)
+    for (let i = chars.length - 1; i > 0; i--) { const j = randInt(i + 1); [chars[i], chars[j]] = [chars[j], chars[i]]; }
+    // Molti siti rifiutano (senza dirlo) un simbolo in prima o ultima posizione: spostalo dentro.
+    if (sym) {
+      for (const i of [0, chars.length - 1]) {
+        if (!sym.includes(chars[i])) continue;
+        const j = chars.findIndex((c, k) => k > 0 && k < chars.length - 1 && alnum.includes(c));
+        if (j > 0) [chars[i], chars[j]] = [chars[j], chars[i]];
+      }
+    }
+    return chars.join('');
+  }
+
+  /**
+   * Legge i requisiti della password dichiarati dal sito accanto al campo
+   * (es. "almeno 8 caratteri fino ad un massimo di 32 … può contenere caratteri speciali (! . , : ; ? + -)").
+   */
+  function passwordRules(el) {
+    let txt = '';
+    let node = el.closest('form, section, fieldset') || el.parentElement;
+    for (let i = 0; node && i < 5; i++, node = node.parentElement) {
+      const t = (node.innerText || node.textContent || '').replace(/\s+/g, ' ');
+      if (/password/i.test(t) && /caratter|character/i.test(t)) { txt = t.slice(0, 1500); break; }
+      if (i === 4) txt = t.slice(0, 1500);
+    }
+    const rules = {};
+    if (!txt) return rules;
+
+    // Insieme dei caratteri speciali ammessi, elencato fra parentesi
+    const sym = txt.match(/caratteri speciali[^([]{0,20}[([]([^)\]]{2,60})[)\]]/i)
+      || txt.match(/special characters[^([]{0,20}[([]([^)\]]{2,60})[)\]]/i);
+    if (sym) {
+      const chars = [...new Set(sym[1].replace(/\s+/g, '').split(''))].filter((c) => /[^\w]/.test(c)).join('');
+      // Fra quelli ammessi dal sito preferisci quelli accettati ovunque (in caso di elenco letto male)
+      if (chars.length >= 2) rules.symbols = [...chars].filter((c) => SAFE_SYMBOLS.includes(c)).join('') || chars;
+    }
+    // Vietati del tutto?
+    if (/non (può|puo|sono)[^.]{0,40}caratteri speciali/i.test(txt)) rules.symbols = '';
+
+    const min = txt.match(/almeno (\d{1,2}) caratteri/i) || txt.match(/minimo (?:di )?(\d{1,2})/i);
+    if (min) rules.min = parseInt(min[1], 10);
+    const max = txt.match(/massimo (?:di )?(\d{1,2})/i) || txt.match(/fino a(?:d)? (?:un )?(?:massimo di )?(\d{1,2}) caratteri/i);
+    if (max) rules.max = parseInt(max[1], 10);
+    return rules;
+  }
+
+  /** Restituisce le credenziali per questo sito: riusa l'ultima se richiesto, altrimenti ne genera di nuove. */
+  async function getCredentials(profile) {
+    // Host della pagina principale anche quando siamo in un iframe (members.bet365.it → bet365.it)
+    let host = location.hostname;
+    try {
+      const top = location.ancestorOrigins && location.ancestorOrigins.length
+        ? new URL(location.ancestorOrigins[location.ancestorOrigins.length - 1]).hostname : host;
+      host = top || host;
+    } catch (_) {}
+    host = host.replace(/^www\./, '');
+    const res = await chrome.storage.local.get(HISTORY_KEY);
+    const history = res[HISTORY_KEY] || [];
+    if (profile.reusePerSite !== false) {
+      const prev = [...history].reverse().find((e) => e.host === host);
+      if (prev) return { ...prev, reused: true };
+    }
+    return {
+      id: `${Date.now()}-${randInt(1e6)}`,
+      host,
+      url: location.href.split('?')[0],
+      nickname: generateNickname(profile),
+      password: generatePassword(profile.pwdLength || 14),
+      email: profile.email || '',
+      date: new Date().toISOString(),
+      reused: false
+    };
+  }
+
+  async function saveCredentials(creds) {
+    const res = await chrome.storage.local.get(HISTORY_KEY);
+    const history = res[HISTORY_KEY] || [];
+    if (history.some((e) => e.id === creds.id)) return;
+    const { reused, ...entry } = creds;
+    history.push(entry);
+    await chrome.storage.local.set({ [HISTORY_KEY]: history });
+  }
+
+  async function run() {
+    const res = await chrome.storage.local.get(STORAGE_KEY);
+    const profile = res[STORAGE_KEY];
+    if (!profile) { toast('Nessun dato salvato: apri il popup dell\'estensione e compila il profilo.', true); return { filled: 0 }; }
+
+    await enrichProvinces(profile); // provincia di rilascio/nascita/residenza dedotta dal comune
+
+    window.__crManualFields = [];
+    // Credenziali per questo sito (generate solo se la pagina ha davvero campi username/password)
+    profile.__creds = await getCredentials(profile);
+
+    const fields = collectFields();
+    const plan = planFill(fields, profile);
+    const usesCreds = plan.some((p) => ['username', 'password', 'passwordConferma'].includes(p.def.key));
+
+    // Rispetta i requisiti del sito (lunghezza e simboli ammessi) per le credenziali nuove
+    if (usesCreds) {
+      const pwdFields = plan.filter((p) => p.def.key.startsWith('password'));
+      const rules = pwdFields.map((p) => passwordRules(p.d.el)).find((r) => r.symbols !== undefined || r.min || r.max) || {};
+      // Una password riusata con caratteri che il sito non accetta non può appartenere a un account
+      // già creato qui (il sito l'avrebbe rifiutata): va rigenerata comunque.
+      const allowed = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
+        + (rules.symbols === undefined ? SAFE_SYMBOLS : rules.symbols);
+      const invalid = [...profile.__creds.password].some((c) => !allowed.includes(c));
+      if (invalid) { // nessun account può esistere con questa password: rigenerala e salvala come nuova
+        profile.__creds.reused = false;
+        profile.__creds.id = `${Date.now()}-${randInt(1e6)}`;
+        profile.__creds.date = new Date().toISOString();
+      }
+      if (!profile.__creds.reused) {
+      let len = invalid ? (profile.pwdLength || 14) : profile.__creds.password.length;
+      if (rules.min && len < rules.min) len = rules.min;
+      if (rules.max && len > rules.max) len = rules.max;
+      if (invalid || rules.symbols !== undefined || len !== profile.__creds.password.length) {
+        profile.__creds.password = generatePassword(Math.max(8, len), rules.symbols);
+        console.log('[Compila Registrazione] password adattata alle regole del sito', rules);
+      }
+      const maxPwd = Math.min(...pwdFields.filter((p) => p.d.maxLength).map((p) => p.d.maxLength), Infinity);
+      if (maxPwd < profile.__creds.password.length) profile.__creds.password = generatePassword(Math.max(8, maxPwd), rules.symbols);
+      const maxNick = Math.min(...plan.filter((p) => p.def.key === 'username' && p.d.maxLength).map((p) => p.d.maxLength), Infinity);
+      if (maxNick < profile.__creds.nickname.length) profile.__creds.nickname = profile.__creds.nickname.slice(0, maxNick);
+      plan.forEach((p) => { if (['username', 'password', 'passwordConferma'].includes(p.def.key)) p.value = p.def.value(profile, p.d); });
+      }
+    }
+    console.groupCollapsed(`[Compila Registrazione] piano: ${plan.length} campi`);
+    plan.forEach((p) => console.log(p.def.key, '→', p.value, `(score ${p.score})`, p.d.el));
+    console.groupEnd();
+
+    let filled = 0;
+    const failed = new Set(); // campi NON riusciti al primo passaggio (es. select le cui opzioni arrivano dopo)
+    for (const item of plan) {
+      if (await fillOne(item)) filled++; else failed.add(item.d.el);
+      await randomDelay();
+    }
+
+    // Passaggi successivi: campi comparsi DOPO (step sbloccati) e campi rimasti vuoti perché le loro
+    // opzioni si caricano in ritardo (es. "Comune di nascita" che dipende dalla provincia scelta).
+    const isEmpty = (el) => {
+      if (el.tagName === 'SELECT') return !el.value;
+      if (el.type === 'radio') return !Array.from(el.getRootNode().querySelectorAll(`input[type="radio"][name="${CSS.escape(el.name || '')}"]`)).some((r) => r.checked);
+      if (el.__crWidgetSelect) return (el.textContent || '').trim() === el.__crOrigText;
+      return !(el.isContentEditable ? el.textContent : el.value);
+    };
+    const attempts = new Map(); // elemento → tentativi fatti
+    plan.forEach((p) => attempts.set(p.d.el, 1));
+    let plan2 = [];
+    for (let round = 0; round < 5; round++) {
+      await sleep(500 * (round + 1)); // attese crescenti: alcune liste (comune di nascita) arrivano dopo secondi
+      const candidates = planFill(collectFields(), profile).filter((p) => {
+        const n = attempts.get(p.d.el) || 0;
+        // ritenta se vuoto OPPURE se era fallito prima (anche se il sito nel frattempo ha preselezionato qualcosa)
+        return n < 3 && (isEmpty(p.d.el) || failed.has(p.d.el)) && !['password', 'passwordConferma'].includes(p.def.key);
+      });
+      if (!candidates.length) break;
+      let progressed = false;
+      for (const item of candidates) {
+        // select dipendente ancora vuoto: dagli tempo di caricarsi invece di sprecare un tentativo
+        if (item.d.el.tagName === 'SELECT') {
+          for (let w = 0; w < 6 && Array.from(item.d.el.options).filter((o) => !isPlaceholderOption(o)).length === 0; w++) await sleep(500);
+        }
+        attempts.set(item.d.el, (attempts.get(item.d.el) || 0) + 1);
+        if (await fillOne(item)) { filled++; progressed = true; plan2.push(item); failed.delete(item.d.el); }
+        await randomDelay();
+      }
+      if (!progressed && round >= 1) break; // niente di nuovo per due giri: stop
+    }
+
+    // Se sono stati compilati username/password, memorizza le credenziali (una volta sola per id)
+    const usedCreds2 = usesCreds || plan2.some((p) => ['username', 'password', 'passwordConferma'].includes(p.def.key));
+    let credsMsg = '';
+    if (usedCreds2 && filled) {
+      await saveCredentials(profile.__creds);
+      credsMsg = profile.__creds.reused
+        ? ` · credenziali riusate: ${profile.__creds.nickname}`
+        : ` · nuove credenziali salvate: ${profile.__creds.nickname}`;
+    }
+
+    // Upload fronte/retro del documento, se la pagina ha campi file
+    let uploaded = 0;
+    try { uploaded = await uploadDocuments(); } catch (e) { console.warn('[Compila Registrazione] upload documento', e); }
+    const docMsg = uploaded ? ` · ${uploaded} file caricati` : '';
+
+    // Caselle di consenso (termini, privacy, maggiore età) e rifiuto dei consensi commerciali
+    let consensi = 0;
+    try { consensi = await fillConsents(profile); } catch (e) { console.warn('[Compila Registrazione] consensi', e); }
+    const consensiMsg = consensi ? ` · ${consensi} consensi` : '';
+
+    // Captcha: non lo tocchiamo mai (va completato a mano), ma lo segnaliamo
+    const hasCaptcha = !!document.querySelector('iframe[src*="recaptcha" i], iframe[src*="hcaptcha" i], iframe[src*="turnstile" i], .g-recaptcha, .h-captcha, [class*="captcha" i]');
+    if (hasCaptcha) (window.__crManualFields ||= []).push('captcha');
+    const manual = [...new Set(window.__crManualFields || [])];
+    const manualMsg = manual.length ? ` · da scegliere a mano: ${manual.join(', ')}` : '';
+    const total = filled + uploaded + consensi;
+    return { filled: total, uploaded, credentials: usedCreds2 ? profile.__creds : null, credsMsg, docMsg: docMsg + consensiMsg + manualMsg };
+  }
+
+  /** Mostra l'esito aggregato (di tutti i frame) nel frame principale. */
+  function showResultToast(res) {
+    if (!res) return;
+    const total = res.filled || 0;
+    const extra = (res.docMsg || '') + (res.credsMsg || '');
+    toast(total ? `✔ Compilati ${total} campi${extra}` : 'Nessun campo riconosciuto in questa pagina', !total);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  UI in pagina: pulsante flottante + toast                           */
+  /* ------------------------------------------------------------------ */
+
+  function toast(msg, isError = false) {
+    if (window !== window.top) return; // solo nel frame principale
+    let t = document.getElementById('cr-autofill-toast');
+    if (!t) {
+      t = document.createElement('div');
+      t.id = 'cr-autofill-toast';
+      document.documentElement.appendChild(t);
+    }
+    t.textContent = msg;
+    t.classList.toggle('cr-error', isError);
+    t.classList.add('cr-show');
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => t.classList.remove('cr-show'), 3000);
+  }
+
+  /** Pannello in pagina con i dati salvati (profilo + cronologia credenziali, senza le immagini). */
+  async function showProfilePanel() {
+    const res = await chrome.storage.local.get([STORAGE_KEY, HISTORY_KEY, DOCS_KEY]);
+    const docs = res[DOCS_KEY] || {};
+    const data = {
+      profilo: res[STORAGE_KEY] || null,
+      documentoImmagini: { fronte: docs.fronte ? `${docs.fronte.name} (${Math.round(docs.fronte.size / 1024)} KB)` : null, retro: docs.retro ? `${docs.retro.name} (${Math.round(docs.retro.size / 1024)} KB)` : null },
+      registrazioni: res[HISTORY_KEY] || []
+    };
+    let panel = document.getElementById('cr-autofill-panel');
+    if (!panel) {
+      panel = document.createElement('div');
+      panel.id = 'cr-autofill-panel';
+      panel.style.cssText = 'all:initial;position:fixed;right:20px;bottom:72px;z-index:2147483647;width:420px;max-height:70vh;overflow:auto;background:#fff;color:#111;border:1px solid #ccc;border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.25);font:12px/1.4 ui-monospace,Menlo,monospace;padding:10px;white-space:pre-wrap;word-break:break-all';
+      document.documentElement.appendChild(panel);
+    }
+    panel.textContent = JSON.stringify(data, null, 2);
+    const close = document.createElement('button');
+    close.textContent = '✕ chiudi';
+    close.style.cssText = 'all:initial;display:block;margin-bottom:6px;cursor:pointer;color:#b91c1c;font:600 12px system-ui';
+    close.onclick = () => panel.remove();
+    panel.prepend(close);
+  }
+
+  /** Dump diagnostico dei campi di QUESTO frame + piano di riconoscimento (per capire cosa non viene mappato). */
+  function dumpFields() {
+    const lines = [`### frame ${location.origin}${location.pathname} (${window === window.top ? 'top' : 'iframe'})`];
+    let fields = [];
+    try { fields = collectFields(); } catch (e) { lines.push('collectFields error: ' + e.message); }
+    const matches = matchFields(fields);
+    const byEl = new Map(matches.map((m) => [m.d.el, m]));
+    for (const el of fields) {
+      const d = describe(el);
+      const m = byEl.get(el);
+      const attrs = ['name', 'id', 'type', 'role', 'placeholder', 'autocomplete', 'maxlength', 'readonly', 'aria-label', 'formcontrolname']
+        .filter((k) => el.hasAttribute(k)).map((k) => `${k}=${el.getAttribute(k).slice(0, 30)}`).join(' ');
+      const sel = el.tagName === 'SELECT' ? ` OPT${el.options.length}:${Array.from(el.options).slice(0, 3).map((o) => o.value + '=' + o.textContent.trim().slice(0, 14)).join('|')}` : '';
+      lines.push(`${el.tagName.toLowerCase()} ${attrs} L="${d.label.slice(0, 40)}" S="${d.section.slice(0, 30)}"${sel} → ${m ? m.def.key + ' (' + m.score + ')' : '—'}`);
+    }
+    // Elementi "simil-select" non riconosciuti come campi (div/span cliccabili con testo tipo "Seleziona…")
+    const extra = Array.from(document.querySelectorAll('[role="button"], [aria-haspopup], .select, .dropdown, [class*="select" i], [class*="dropdown" i]'))
+      .filter((n) => !fields.includes(n) && isVisible(n) && /selez|scegli|select|choose/i.test(n.textContent || '') && (n.textContent || '').trim().length < 60)
+      .slice(0, 15);
+    for (const n of extra) lines.push(`[widget] <${n.tagName.toLowerCase()} class="${(n.className + '').slice(0, 40)}" role=${n.getAttribute('role')}> "${(n.textContent || '').trim().slice(0, 40)}"`);
+    return lines.join('\n');
+  }
+
+  /** Sonda diagnostica: clicca ogni widget-select e riporta cosa compare nel DOM. */
+  async function probeWidgets() {
+    const lines = [`### probe ${location.origin}${location.pathname}`];
+    const fields = collectFields().filter((el) => el.__crWidgetSelect).slice(0, 4);
+    if (!fields.length) return lines.concat('nessun widget-select in questo frame').join('\n');
+    const OPT_SEL = 'li, [role="option"], [class*="option" i], [class*="item" i], [class*="row" i]';
+    for (const el of fields) {
+      const doc = el.ownerDocument;
+      lines.push(`\n--- widget <${el.tagName.toLowerCase()} class="${(el.className + '').slice(0, 50)}"> "${(el.textContent || '').trim().slice(0, 40)}"`);
+      lines.push(`    html: ${el.outerHTML.slice(0, 250).replace(/\s+/g, ' ')}`);
+      const before = new Set(Array.from(doc.querySelectorAll(OPT_SEL)).filter(isVisible));
+      try { el.focus(); } catch (_) {}
+      realClick(el);
+      await sleep(600);
+      const after = Array.from(doc.querySelectorAll(OPT_SEL)).filter((n) => isVisible(n) && !before.has(n));
+      lines.push(`    voci comparse: ${after.length}`);
+      for (const n of after.slice(0, 6)) lines.push(`      + <${n.tagName.toLowerCase()} class="${(n.className + '').slice(0, 40)}"> "${(n.textContent || '').trim().slice(0, 32)}"`);
+      fire(el, 'keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27 });
+      realClick(el);
+      await sleep(200);
+    }
+    return lines.join('\n');
+  }
+
+  /** Sonda 2: apre un widget, trova la voce giusta e prova varie tecniche di click, riportando quale funziona. */
+  async function probeClickTechniques(wanted) {
+    const lines = [`### probe2 ${location.origin}${location.pathname} (cerco "${wanted}")`];
+    const widgets = collectFields().filter((el) => el.__crWidgetSelect);
+    if (!widgets.length) return lines.concat('nessun widget-select').join('\n');
+    const OPT_SEL = 'li, [role="option"], [class*="option" i], [class*="item" i], [class*="row" i]';
+    const el = widgets.find((w) => norm(w.textContent).includes('provincia')) || widgets[0];
+    const doc = el.ownerDocument;
+    const orig = (el.textContent || '').trim();
+    lines.push(`widget: "${orig.slice(0, 40)}"`);
+    const before = new Set(Array.from(doc.querySelectorAll(OPT_SEL)).filter(isVisible));
+    realClick(el);
+    await sleep(700);
+    const opts = Array.from(doc.querySelectorAll(OPT_SEL)).filter((n) => isVisible(n) && !before.has(n));
+    const nw = norm(wanted);
+    const hits = opts.filter((n) => norm(n.textContent).startsWith(nw));
+    lines.push(`voci: ${opts.length}, match "${wanted}": ${hits.length}`);
+    if (!hits.length) return lines.join('\n');
+    const pick = hits.reduce((a, b) => (a.contains(b) ? b : a));
+    const row = pick.closest('li, [role="option"]') || pick;
+    const radio = row.querySelector('input');
+    lines.push(`pick: <${pick.tagName.toLowerCase()} class="${(pick.className + '').slice(0, 40)}">`);
+    lines.push(`row:  <${row.tagName.toLowerCase()} class="${(row.className + '').slice(0, 40)}">`);
+    lines.push(`radio: ${radio ? '<input type=' + (radio.getAttribute('type') || '(assente)') + ' class="' + (radio.className + '').slice(0, 30) + '">' : 'nessuno'}`);
+    const techniques = [
+      ['realClick(pick)', () => realClick(pick)],
+      ['realClick(row)', () => realClick(row)],
+      ['row.click()', () => row.click()],
+      ['radio.click()', () => radio && radio.click()],
+      ['realClick(radio)', () => radio && realClick(radio)],
+      ['pointerdown+up su row', () => { const PE = typeof PointerEvent === 'function' ? PointerEvent : MouseEvent; row.dispatchEvent(new PE('pointerdown', { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', isPrimary: true })); row.dispatchEvent(new PE('pointerup', { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', isPrimary: true })); }],
+      ['mousedown+mouseup+click su pick', () => { ['mousedown', 'mouseup', 'click'].forEach((t) => pick.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true }))); }],
+      ['tastiera: lettere + Enter', () => { try { el.focus(); } catch (_) {} for (const ch of wanted.slice(0, 3)) { fire(doc.activeElement || el, 'keydown', { key: ch }); fire(doc.activeElement || el, 'keypress', { key: ch }); } fire(doc.activeElement || el, 'keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13 }); }]
+    ];
+    for (const [name, fn] of techniques) {
+      try { fn(); } catch (e) { lines.push(`${name} → errore ${e.message}`); continue; }
+      await sleep(500);
+      const now = (el.textContent || '').trim();
+      const stillOpen = Array.from(doc.querySelectorAll(OPT_SEL)).some((n) => isVisible(n) && !before.has(n));
+      lines.push(`${name} → widget="${now.slice(0, 30)}" ${now !== orig ? '*** FUNZIONA ***' : ''} lista:${stillOpen ? 'aperta' : 'chiusa'}`);
+      if (now !== orig) break;
+      if (!stillOpen) { realClick(el); await sleep(500); }
+    }
+    return lines.join('\n');
+  }
+
+  function showTextPanel(text) {
+    let panel = document.getElementById('cr-autofill-panel');
+    if (!panel) {
+      panel = document.createElement('div');
+      panel.id = 'cr-autofill-panel';
+      panel.style.cssText = 'all:initial;position:fixed;right:20px;bottom:72px;z-index:2147483647;width:560px;max-height:75vh;overflow:auto;background:#fff;color:#111;border:1px solid #ccc;border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.25);font:11px/1.35 ui-monospace,Menlo,monospace;padding:10px;white-space:pre-wrap;word-break:break-all';
+      document.documentElement.appendChild(panel);
+    }
+    panel.textContent = text;
+    const close = document.createElement('button');
+    close.textContent = '✕ chiudi';
+    close.style.cssText = 'all:initial;display:block;margin-bottom:6px;cursor:pointer;color:#b91c1c;font:600 12px system-ui';
+    close.onclick = () => panel.remove();
+    panel.prepend(close);
+  }
+
+  function injectButton() {
+    if (window !== window.top) return; // il pulsante solo nel frame principale
+    if (document.getElementById('cr-autofill-btn')) return;
+    const btn = document.createElement('button');
+    btn.id = 'cr-autofill-btn';
+    btn.type = 'button';
+    btn.textContent = '⚡ Compila Form';
+    btn.title = 'Compila automaticamente i campi di registrazione';
+    try { btn.dataset.ext = chrome.runtime.id; btn.dataset.ver = chrome.runtime.getManifest().version; } catch (_) {}
+    btn.addEventListener('click', async (e) => {
+      e.preventDefault(); e.stopPropagation();
+      // Shift+click REALE (isTrusted): mostra i dati salvati in un pannello. I click sintetici da script non contano.
+      if (e.isTrusted && e.shiftKey) { await showProfilePanel(); return; }
+      // Alt+click REALE: diagnostica — struttura dei campi di tutti i frame + piano di riconoscimento
+      // Ctrl+click REALE: sonda i widget "select" (cosa compare quando li si clicca)
+      if (e.isTrusted && e.ctrlKey) {
+        let res = null;
+        try { res = await chrome.runtime.sendMessage({ type: 'PROBE_ALL' }); } catch (_) {}
+        showTextPanel(res && res.dump ? res.dump : await probeWidgets());
+        return;
+      }
+      if (e.isTrusted && e.altKey) {
+        let res = null;
+        try { res = await chrome.runtime.sendMessage({ type: 'DUMP_ALL' }); } catch (_) {}
+        showTextPanel(res && res.dump ? res.dump : dumpFields());
+        return;
+      }
+      btn.disabled = true; btn.textContent = '⏳ Compilo…';
+      try {
+        // Passa dal service worker: compila in TUTTI i frame (anche iframe cross-origin)
+        await chrome.runtime.sendMessage({ type: 'RUN_ALL' }); // il toast arriva via AUTOFILL_TOAST
+      } catch (err) {
+        // Service worker non raggiungibile (es. estensione appena ricaricata): compila almeno questo frame
+        showResultToast(await run());
+      } finally { btn.disabled = false; btn.textContent = '⚡ Compila Form'; }
+    });
+    document.documentElement.appendChild(btn);
+  }
+
+  // Il pulsante viene (re)iniettato se la SPA sostituisce il body
+  injectButton();
+  new MutationObserver(() => { if (!document.getElementById('cr-autofill-btn')) injectButton(); })
+    .observe(document.documentElement, { childList: true });
+
+  // Comando via CustomEvent dalla pagina (debug): document.dispatchEvent(new CustomEvent('cr-autofill-cmd',{detail:'probe'}))
+  // detail: 'run' | 'probe' | 'dump' | 'profile'
+  document.addEventListener('cr-autofill-cmd', async (ev) => {
+    const cmd = (ev.detail && ev.detail.cmd) || ev.detail || 'run';
+    try {
+      if (cmd === 'profile') return void showProfilePanel();
+      if (cmd === 'probe2' || (ev.detail && ev.detail.cmd === 'probe2')) {
+        let res = null;
+        const wanted = (ev.detail && ev.detail.wanted) || 'Ancona';
+        try { res = await chrome.runtime.sendMessage({ type: 'PROBE2_ALL', wanted }); } catch (_) {}
+        showTextPanel(res && res.dump ? res.dump : await probeClickTechniques(wanted));
+        return;
+      }
+      // Legge i dati dalla pagina aperta (anche schede di sola lettura) e li salva nel profilo
+      if (cmd === 'scrape' || cmd === 'importa') {
+        const dati = scrapePage();
+        const n = Object.keys(dati).length;
+        if (!n) return void showTextPanel('Nessun dato riconosciuto in questa pagina.');
+        const res = await chrome.storage.local.get(STORAGE_KEY);
+        const profilo = { ...(res[STORAGE_KEY] || {}), ...dati };
+        await chrome.storage.local.set({ [STORAGE_KEY]: profilo });
+        showTextPanel(`Importati ${n} dati nel profilo:\n\n` + JSON.stringify(dati, null, 2));
+        return;
+      }
+      if (cmd === 'probe' || cmd === 'dump') {
+        const type = cmd === 'probe' ? 'PROBE_ALL' : 'DUMP_ALL';
+        let res = null;
+        try { res = await chrome.runtime.sendMessage({ type }); } catch (_) {}
+        showTextPanel(res && res.dump ? res.dump : (cmd === 'probe' ? await probeWidgets() : dumpFields()));
+        return;
+      }
+      // Senza service worker raggiungibile (o nell'app Android, dove non esiste) compila questo frame
+      try { await chrome.runtime.sendMessage({ type: 'RUN_ALL' }); }
+      catch (_) { showResultToast(await run()); }
+    } catch (err) { showTextPanel('errore: ' + err.message); }
+  });
+
+  // Comando dal popup
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (msg?.type === 'AUTOFILL_RUN') {
+      run().then(sendResponse).catch((e) => sendResponse({ filled: 0, error: String(e) }));
+      return true; // risposta asincrona
+    }
+    if (msg?.type === 'AUTOFILL_SCRAPE') {
+      try { sendResponse({ data: scrapePage() }); } catch (e) { sendResponse({ data: {}, error: String(e) }); }
+      return false;
+    }
+    if (msg?.type === 'AUTOFILL_PROBE2') {
+      probeClickTechniques(msg.wanted || 'Ancona').then((d) => sendResponse({ dump: d })).catch((e) => sendResponse({ dump: 'probe2 error: ' + e.message }));
+      return true;
+    }
+    if (msg?.type === 'AUTOFILL_PROBE') {
+      probeWidgets().then((d) => sendResponse({ dump: d })).catch((e) => sendResponse({ dump: 'probe error: ' + e.message }));
+      return true;
+    }
+    if (msg?.type === 'AUTOFILL_DUMP') {
+      try { sendResponse({ dump: dumpFields() }); } catch (e) { sendResponse({ dump: 'dump error: ' + e.message }); }
+      return false;
+    }
+    if (msg?.type === 'AUTOFILL_TOAST') {
+      showResultToast(msg.result);
+      return false;
+    }
+  });
+})();

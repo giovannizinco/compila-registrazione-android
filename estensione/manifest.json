@@ -1,0 +1,44 @@
+{
+  "manifest_version": 3,
+  "name": "Compila Registrazione",
+  "description": "Compila automaticamente i form di registrazione (anagrafica, nascita, residenza, contatti) con i tuoi dati. Uso personale.",
+  "version": "1.9.18",
+  "permissions": [
+    "storage",
+    "unlimitedStorage",
+    "activeTab",
+    "webNavigation"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Compila Registrazione",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "css": [
+        "styles.css"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "comuni.json"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
+    }
+  ]
+}

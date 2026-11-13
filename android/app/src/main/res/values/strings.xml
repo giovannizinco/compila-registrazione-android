@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">Compila Registrazione</string>
+    <string name="compila">⚡ Compila form</string>
+    <string name="profilo">Profilo</string>
+    <string name="importa">⬇ Importa</string>
+    <string name="indirizzo">Indirizzo del sito</string>
+    <string name="indietro">Indietro</string>
+    <string name="ricarica">Ricarica</string>
+</resources>

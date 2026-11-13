@@ -1,0 +1,78 @@
+/**
+ * shim.js — ponte fra il motore dell'estensione (content.js / popup.js) e l'app Android.
+ *
+ * content.js e popup.js sono nati per Chrome e usano le API chrome.storage / chrome.runtime /
+ * chrome.tabs. Qui le ricreiamo appoggiandole al bridge nativo CRBridge, così lo stesso identico
+ * motore (riconoscimento campi, tendine custom, credenziali, consensi…) funziona nella WebView
+ * senza doverlo riscrivere: ogni correzione fatta sull'estensione vale anche per l'app.
+ */
+(function () {
+  'use strict';
+  if (window.chrome && window.chrome.__crShim) return;
+
+  const bridge = typeof CRBridge !== 'undefined' ? CRBridge : null;
+  const readAll = () => {
+    try { return JSON.parse((bridge && bridge.getAll()) || '{}'); } catch (_) { return {}; }
+  };
+
+  const listeners = [];
+  const notify = (obj) => {
+    const changes = {};
+    for (const k of Object.keys(obj)) changes[k] = { newValue: obj[k] };
+    listeners.forEach((fn) => { try { fn(changes, 'local'); } catch (_) {} });
+  };
+
+  const storage = {
+    get(keys) {
+      const all = readAll();
+      if (keys == null) return Promise.resolve(all);
+      const list = Array.isArray(keys) ? keys : [keys];
+      const out = {};
+      for (const k of list) if (all[k] !== undefined) out[k] = all[k];
+      return Promise.resolve(out);
+    },
+    set(obj) {
+      try { bridge.setPartial(JSON.stringify(obj)); } catch (_) {}
+      notify(obj);
+      return Promise.resolve();
+    },
+    remove(keys) {
+      const list = Array.isArray(keys) ? keys : [keys];
+      try { bridge.removeKeys(JSON.stringify(list)); } catch (_) {}
+      return Promise.resolve();
+    },
+    clear() {
+      try { bridge.removeKeys(JSON.stringify(Object.keys(readAll()))); } catch (_) {}
+      return Promise.resolve();
+    }
+  };
+
+  window.chrome = {
+    __crShim: true,
+    storage: { local: storage, onChanged: { addListener: (fn) => listeners.push(fn) } },
+    runtime: {
+      id: 'android-app',
+      lastError: null,
+      getURL: (p) => 'file:///android_asset/' + String(p || '').replace(/^\/+/, ''),
+      getManifest: () => ({ version: (bridge && bridge.appVersion()) || '1.0' }),
+      onMessage: { addListener() {} },
+      // Nell'app non esiste un service worker: il motore ha già il ripiego locale quando questa fallisce
+      sendMessage: () => Promise.reject(new Error('nessun background: motore locale'))
+    },
+    // Il profilo è una schermata separata dal browser: non esistono "schede" da comandare
+    tabs: { query: () => Promise.resolve([]), sendMessage: () => Promise.reject(new Error('n/d')) }
+  };
+
+  // Tabella comuni → provincia: la legge il bridge dagli asset dell'app (una volta sola).
+  // content.js controlla window.__CR_COMUNI prima di tentare la fetch, che qui sarebbe bloccata.
+  let comuni;
+  Object.defineProperty(window, '__CR_COMUNI', {
+    configurable: true,
+    get() {
+      if (comuni === undefined) {
+        try { comuni = JSON.parse(bridge.getComuni() || 'null'); } catch (_) { comuni = null; }
+      }
+      return comuni;
+    }
+  });
+})();

@@ -1,0 +1,466 @@
+/**
+ * popup.js — gestione del profilo anagrafico salvato in chrome.storage.local
+ * e invio del comando "compila" alla scheda attiva.
+ */
+
+const STORAGE_KEY = 'autofillProfile';
+
+/** Elenco dei campi del profilo (coincide con gli id degli input del popup). */
+const FIELDS = [
+  'nome', 'cognome', 'codiceFiscale', 'sesso',
+  'giornoNascita', 'meseNascita', 'meseNascitaTesto', 'annoNascita',
+  'comuneNascita', 'provinciaNascitaSigla', 'provinciaNascita', 'statoNascita',
+  'via', 'civico', 'cap', 'comuneResidenza', 'provinciaResidenzaSigla', 'provinciaResidenza',
+  'tipoDocumento', 'numeroDocumento', 'rilasciatoDa', 'nazionalitaRilascio',
+  'comuneRilascio', 'provinciaRilascioSigla', 'dataRilascio', 'dataScadenza',
+  'telefono', 'email', 'professione',
+  'nickBase', 'nickStyle', 'pwdLength', 'rispostaSegreta', 'limiteDeposito', 'periodicitaLimite'
+];
+const CHECKBOXES = ['reusePerSite', 'pepNo', 'consensiObbligatori', 'consensiMarketing'];
+const HISTORY_KEY = 'autofillRegistrations';
+
+/** Normalizza una data scritta a mano in "gg/mm/aaaa" (accetta anche "5-3-2021", "05.03.2021"). */
+function normalizeDate(s) {
+  const m = String(s || '').match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/);
+  if (!m) return s;
+  return `${m[1].padStart(2, '0')}/${m[2].padStart(2, '0')}/${m[3]}`;
+}
+
+const MESI = [
+  'Gennaio', 'Febbraio', 'Marzo', 'Aprile', 'Maggio', 'Giugno',
+  'Luglio', 'Agosto', 'Settembre', 'Ottobre', 'Novembre', 'Dicembre'
+];
+
+const $ = (id) => document.getElementById(id);
+const statusEl = $('status');
+
+function showStatus(msg, type = 'ok') {
+  statusEl.textContent = msg;
+  statusEl.className = type;
+  clearTimeout(showStatus._t);
+  showStatus._t = setTimeout(() => { statusEl.textContent = ''; statusEl.className = ''; }, 3500);
+}
+
+/** Legge i valori dal form e li normalizza (trim, maiuscole dove serve, zero-padding). */
+function readForm() {
+  const data = {};
+  for (const key of FIELDS) data[key] = ($(key).value || '').trim();
+  for (const key of CHECKBOXES) data[key] = $(key).checked;
+  data.pwdLength = Math.min(32, Math.max(8, parseInt(data.pwdLength, 10) || 14));
+  data.nickBase = data.nickBase.toLowerCase().replace(/[^a-z0-9._-]/g, '');
+
+  data.codiceFiscale = data.codiceFiscale.toUpperCase();
+  data.provinciaNascitaSigla = data.provinciaNascitaSigla.toUpperCase();
+  data.provinciaResidenzaSigla = data.provinciaResidenzaSigla.toUpperCase();
+
+  // Giorno e mese sempre a due cifre ("5" -> "05")
+  if (/^\d$/.test(data.giornoNascita)) data.giornoNascita = '0' + data.giornoNascita;
+  if (/^\d$/.test(data.meseNascita))   data.meseNascita   = '0' + data.meseNascita;
+
+  // Mese a testo derivato automaticamente se non inserito
+  const m = parseInt(data.meseNascita, 10);
+  if (!data.meseNascitaTesto && m >= 1 && m <= 12) data.meseNascitaTesto = MESI[m - 1];
+
+  data.numeroDocumento = data.numeroDocumento.toUpperCase().replace(/\s+/g, '');
+  data.dataRilascio = normalizeDate(data.dataRilascio);
+  data.dataScadenza = normalizeDate(data.dataScadenza);
+  if (!data.nazionalitaRilascio) data.nazionalitaRilascio = 'Italia';
+
+  // Telefono: rimuove spazi/trattini interni
+  data.telefono = data.telefono.replace(/[\s\-.]/g, '');
+
+  return data;
+}
+
+/** Popola il form con i dati salvati. */
+function writeForm(data) {
+  for (const key of FIELDS) {
+    const v = data[key];
+    if (v !== undefined && v !== '') $(key).value = v;
+    else if (key === 'pwdLength') $(key).value = 14;
+    else if (key === 'nickStyle') $(key).value = 'digits';
+    else $(key).value = '';
+  }
+  for (const key of CHECKBOXES) $(key).checked = data[key] !== undefined ? Boolean(data[key]) : (key === 'reusePerSite');
+}
+
+async function load() {
+  const res = await chrome.storage.local.get([STORAGE_KEY, HISTORY_KEY]);
+  if (res[STORAGE_KEY]) writeForm(res[STORAGE_KEY]);
+  renderHistory(res[HISTORY_KEY] || []);
+}
+
+/* ------------------------------------------------------------------ */
+/*  Cronologia registrazioni (nickname + password generati)             */
+/* ------------------------------------------------------------------ */
+
+function fmtDate(iso) {
+  const d = new Date(iso);
+  return isNaN(d) ? '' : d.toLocaleString('it-IT', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+
+async function copyText(text, btn) {
+  try {
+    await navigator.clipboard.writeText(text);
+    const old = btn.textContent; btn.textContent = '✔';
+    setTimeout(() => { btn.textContent = old; }, 900);
+  } catch { showStatus('Copia non riuscita', 'err'); }
+}
+
+function renderHistory(list) {
+  const box = $('history');
+  box.innerHTML = '';
+  if (!list.length) { box.innerHTML = '<p class="hint">Nessuna registrazione ancora.</p>'; return; }
+
+  // più recenti in alto
+  [...list].sort((a, b) => (b.date || '').localeCompare(a.date || '')).forEach((e) => {
+    const div = document.createElement('div');
+    div.className = 'entry';
+
+    const host = document.createElement('div');
+    host.className = 'host';
+    host.innerHTML = `<span></span><small></small>`;
+    host.firstChild.textContent = e.host || '(sito sconosciuto)';
+    host.lastChild.textContent = fmtDate(e.date);
+    div.appendChild(host);
+
+    const mkRow = (label, value, secret) => {
+      const l = document.createElement('div');
+      const code = document.createElement('code');
+      code.textContent = secret ? '••••••••••' : value;
+      code.dataset.value = value;
+      l.append(`${label}: `, code);
+      const btns = document.createElement('div');
+      btns.className = 'btns';
+      if (secret) {
+        const eye = document.createElement('button'); eye.type = 'button'; eye.textContent = '👁';
+        eye.onclick = () => { code.textContent = code.textContent.startsWith('•') ? value : '••••••••••'; };
+        btns.appendChild(eye);
+      }
+      const cp = document.createElement('button'); cp.type = 'button'; cp.textContent = '📋';
+      cp.onclick = () => copyText(value, cp);
+      btns.appendChild(cp);
+      div.append(l, btns);
+    };
+    if (e.nickname) mkRow('Nick', e.nickname, false);
+    if (e.password) mkRow('Pwd', e.password, true);
+    if (e.email) mkRow('Email', e.email, false);
+
+    const del = document.createElement('button');
+    del.type = 'button'; del.className = 'del'; del.textContent = '✕ elimina';
+    del.style.cssText = 'grid-column:1/-1;justify-self:end;background:none;padding:0;font-size:11px;font-weight:500';
+    del.onclick = async () => {
+      const res = await chrome.storage.local.get(HISTORY_KEY);
+      const cur = (res[HISTORY_KEY] || []).filter((x) => x.id !== e.id);
+      await chrome.storage.local.set({ [HISTORY_KEY]: cur });
+      renderHistory(cur);
+    };
+    div.appendChild(del);
+    box.appendChild(div);
+  });
+}
+
+async function exportCsv() {
+  const res = await chrome.storage.local.get(HISTORY_KEY);
+  const list = res[HISTORY_KEY] || [];
+  if (!list.length) return showStatus('Cronologia vuota', 'err');
+  const esc = (s) => `"${String(s ?? '').replace(/"/g, '""')}"`;
+  const rows = [['data', 'sito', 'url', 'nickname', 'password', 'email'].join(';')]
+    .concat(list.map((e) => [fmtDate(e.date), e.host, e.url, e.nickname, e.password, e.email].map(esc).join(';')));
+  const blob = new Blob(['﻿' + rows.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `registrazioni-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+async function clearHistory() {
+  if (!confirm('Eliminare tutte le credenziali salvate? Assicurati di averle esportate.')) return;
+  await chrome.storage.local.remove(HISTORY_KEY);
+  renderHistory([]);
+}
+
+// Aggiorna la lista in tempo reale quando il content script salva una nuova registrazione
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes[HISTORY_KEY]) renderHistory(changes[HISTORY_KEY].newValue || []);
+});
+
+async function save(e) {
+  e.preventDefault();
+  const data = readForm();
+  await chrome.storage.local.set({ [STORAGE_KEY]: data });
+  writeForm(data); // riflette le normalizzazioni (es. mese testo)
+  showStatus('Dati salvati ✔');
+}
+
+async function clearAll() {
+  if (!confirm('Cancellare tutti i dati salvati?')) return;
+  await chrome.storage.local.remove(STORAGE_KEY);
+  writeForm({});
+  showStatus('Dati cancellati', 'ok');
+}
+
+/** Invia il comando di compilazione al content script della scheda attiva (e a tutti i suoi frame). */
+async function fillActiveTab() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab?.id) return showStatus('Nessuna scheda attiva', 'err');
+  try {
+    const res = await chrome.runtime.sendMessage({ type: 'RUN_ALL', tabId: tab.id });
+    const n = res?.filled ?? 0;
+    showStatus(n ? `Compilati ${n} campi ✔` : 'Nessun campo riconosciuto', n ? 'ok' : 'err');
+  } catch (err) {
+    // Tipico quando la pagina è stata aperta prima dell'installazione o è una pagina interna del browser
+    showStatus('Ricarica la pagina e riprova (script non attivo)', 'err');
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Immagini del documento (fronte/retro) → chrome.storage.local        */
+/* ------------------------------------------------------------------ */
+
+const DOCS_KEY = 'autofillDocs';
+const MAX_DOC_BYTES = 5 * 1024 * 1024;
+
+function readAsDataURL(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = reject;
+    r.readAsDataURL(file);
+  });
+}
+
+function renderDocInfo(side, doc) {
+  const box = $(side === 'fronte' ? 'docFronteInfo' : 'docRetroInfo');
+  box.innerHTML = '';
+  if (!doc) return;
+  if (doc.type.startsWith('image/')) {
+    const img = document.createElement('img'); img.src = doc.dataUrl; box.appendChild(img);
+  }
+  const txt = document.createElement('span');
+  txt.textContent = `${doc.name} (${Math.round(doc.size / 1024)} KB)`;
+  const rm = document.createElement('button'); rm.type = 'button'; rm.textContent = '✕';
+  rm.onclick = async () => {
+    const res = await chrome.storage.local.get(DOCS_KEY);
+    const docs = res[DOCS_KEY] || {};
+    delete docs[side];
+    await chrome.storage.local.set({ [DOCS_KEY]: docs });
+    renderDocInfo(side, null);
+  };
+  box.append(txt, rm);
+}
+
+async function onDocChosen(side, input) {
+  const file = input.files?.[0];
+  if (!file) return;
+  if (file.size > MAX_DOC_BYTES) { showStatus('File troppo grande (max 5 MB)', 'err'); input.value = ''; return; }
+  const dataUrl = await readAsDataURL(file);
+  const res = await chrome.storage.local.get(DOCS_KEY);
+  const docs = res[DOCS_KEY] || {};
+  docs[side] = { name: file.name, type: file.type || 'application/octet-stream', size: file.size, dataUrl };
+  await chrome.storage.local.set({ [DOCS_KEY]: docs });
+  renderDocInfo(side, docs[side]);
+  showStatus(`${side === 'fronte' ? 'Fronte' : 'Retro'} salvato ✔`);
+  input.value = '';
+}
+
+async function loadDocs() {
+  const res = await chrome.storage.local.get(DOCS_KEY);
+  const docs = res[DOCS_KEY] || {};
+  renderDocInfo('fronte', docs.fronte);
+  renderDocInfo('retro', docs.retro);
+}
+
+$('docFronte').addEventListener('change', (e) => onDocChosen('fronte', e.target));
+$('docRetro').addEventListener('change', (e) => onDocChosen('retro', e.target));
+
+/* ------------------------------------------------------------------ */
+/*  Importa dalla pagina: legge i campi già compilati e li salva        */
+/* ------------------------------------------------------------------ */
+
+async function importFromPage() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab?.id) return showStatus('Nessuna scheda attiva', 'err');
+  try {
+    const res = await chrome.runtime.sendMessage({ type: 'SCRAPE_ALL', tabId: tab.id });
+    const found = res?.data || {};
+    const keys = Object.keys(found).filter((k) => found[k]);
+    if (!keys.length) return showStatus('Nessun campo compilato riconosciuto nella pagina', 'err');
+    // Unisce con il profilo corrente: i valori letti dalla pagina sovrascrivono solo i campi non vuoti
+    const current = readForm();
+    for (const k of keys) if (k in current) current[k] = found[k];
+    const normalized = Object.assign(current, readFormNormalize(current));
+    await chrome.storage.local.set({ [STORAGE_KEY]: normalized });
+    writeForm(normalized);
+    showStatus(`Importati ${keys.length} campi e salvati ✔`);
+  } catch (err) {
+    showStatus('Ricarica la pagina e riprova (script non attivo)', 'err');
+  }
+}
+
+/** Riapplica le normalizzazioni di readForm() a un oggetto già composto. */
+function readFormNormalize(data) {
+  writeForm(data);
+  return readForm();
+}
+
+$('import').addEventListener('click', importFromPage);
+
+/* ------------------------------------------------------------------ */
+/*  Esporta / importa TUTTO (profilo, immagini documento, cronologia)   */
+/*  Serve per spostare l'estensione in un'altra cartella/PC senza       */
+/*  perdere i dati (l'ID dell'estensione dipende dal percorso).         */
+/* ------------------------------------------------------------------ */
+
+async function exportAll() {
+  const all = await chrome.storage.local.get([STORAGE_KEY, DOCS_KEY, HISTORY_KEY]);
+  const blob = new Blob([JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), ...all }, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `compila-registrazione-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  showStatus('Backup esportato ✔');
+}
+
+async function importAll(file) {
+  try {
+    const data = JSON.parse(await file.text());
+    const toSet = {};
+    if (data[STORAGE_KEY]) toSet[STORAGE_KEY] = data[STORAGE_KEY];
+    if (data[DOCS_KEY]) toSet[DOCS_KEY] = data[DOCS_KEY];
+    if (data[HISTORY_KEY]) {
+      // unisce la cronologia senza duplicati
+      const cur = (await chrome.storage.local.get(HISTORY_KEY))[HISTORY_KEY] || [];
+      const ids = new Set(cur.map((e) => e.id));
+      toSet[HISTORY_KEY] = cur.concat(data[HISTORY_KEY].filter((e) => !ids.has(e.id)));
+    }
+    if (!Object.keys(toSet).length) return showStatus('File non riconosciuto', 'err');
+    await chrome.storage.local.set(toSet);
+    await load(); await loadDocs();
+    showStatus('Backup importato ✔');
+  } catch (e) {
+    showStatus('Import fallito: ' + e.message, 'err');
+  }
+}
+
+/**
+ * Trasferimento senza file: utile sul telefono (app Android) e quando il download
+ * del browser non è comodo. "Copia" mette tutto negli appunti, "Incolla" lo rilegge.
+ */
+async function copyAllToClipboard() {
+  const all = await chrome.storage.local.get([STORAGE_KEY, DOCS_KEY, HISTORY_KEY]);
+  const text = JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), ...all });
+  try {
+    await navigator.clipboard.writeText(text);
+    showStatus('Dati copiati negli appunti ✔');
+  } catch (e) {
+    // Alcuni contesti (WebView senza permesso) non danno accesso agli appunti: mostra il testo
+    showPasteBox(text, true);
+  }
+}
+
+/** Riquadro per incollare (o copiare a mano) il JSON del profilo. */
+function showPasteBox(prefill = '', readOnly = false) {
+  const old = document.getElementById('pasteBox');
+  if (old) old.remove();
+  const box = document.createElement('div');
+  box.id = 'pasteBox';
+  box.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:9999;padding:12px';
+  box.innerHTML = `<div style="background:var(--card);border:1px solid var(--border);border-radius:10px;padding:12px;width:100%;max-width:420px">
+      <div style="font-size:13px;margin-bottom:6px">${readOnly ? 'Copia questo testo e incollalo sull\'altro dispositivo:' : 'Incolla qui il testo copiato dall\'altro dispositivo:'}</div>
+      <textarea id="pasteArea" style="width:100%;height:160px;font-family:monospace;font-size:11px"></textarea>
+      <div style="display:flex;gap:8px;margin-top:8px;justify-content:flex-end">
+        <button type="button" id="pasteCancel" class="secondary">Chiudi</button>
+        ${readOnly ? '' : '<button type="button" id="pasteOk">Importa</button>'}
+      </div>
+    </div>`;
+  document.body.appendChild(box);
+  const area = document.getElementById('pasteArea');
+  area.value = prefill;
+  area.readOnly = readOnly;
+  area.focus();
+  if (readOnly) area.select();
+  document.getElementById('pasteCancel').onclick = () => box.remove();
+  const ok = document.getElementById('pasteOk');
+  if (ok) ok.onclick = async () => {
+    const text = area.value.trim();
+    box.remove();
+    if (!text) return;
+    await importAll(new Blob([text], { type: 'application/json' }));
+  };
+}
+
+$('copyProfile').addEventListener('click', copyAllToClipboard);
+$('pasteProfile').addEventListener('click', () => showPasteBox());
+$('exportProfile').addEventListener('click', exportAll);
+$('importProfile').addEventListener('click', () => $('importFile').click());
+$('importFile').addEventListener('change', (e) => { if (e.target.files[0]) importAll(e.target.files[0]); e.target.value = ''; });
+
+/* ------------------------------------------------------------------ */
+/*  Salvataggio automatico: ogni modifica viene memorizzata da sola     */
+/*  (il pulsante "Salva dati" resta per salvare e normalizzare subito)  */
+/* ------------------------------------------------------------------ */
+
+let autosaveTimer = null;
+let autosavePending = false;
+
+function markSaved() {
+  const el = $('autosaveMark');
+  if (!el) return;
+  el.textContent = '✓ salvato';
+  el.style.opacity = '1';
+  clearTimeout(markSaved._t);
+  markSaved._t = setTimeout(() => { el.style.opacity = '0'; }, 1500);
+}
+
+async function autosave() {
+  autosavePending = false;
+  const data = readForm();               // normalizza (maiuscole, 0 davanti, mese a testo)
+  await chrome.storage.local.set({ [STORAGE_KEY]: data });
+  // il mese a testo si aggiorna da solo, ma senza toccare il campo che stai scrivendo
+  const active = document.activeElement;
+  if (active !== $('meseNascitaTesto') && data.meseNascitaTesto && !$('meseNascitaTesto').value) {
+    $('meseNascitaTesto').value = data.meseNascitaTesto;
+  }
+  markSaved();
+}
+
+function scheduleAutosave() {
+  autosavePending = true;
+  clearTimeout(autosaveTimer);
+  autosaveTimer = setTimeout(autosave, 500); // mezzo secondo dopo l'ultimo tasto
+}
+
+for (const key of [...FIELDS, ...CHECKBOXES]) {
+  const el = $(key);
+  if (!el) continue;
+  el.addEventListener('input', scheduleAutosave);
+  el.addEventListener('change', scheduleAutosave);
+  // uscendo dal campo, mostra il valore già normalizzato (es. "5" → "05")
+  el.addEventListener('blur', () => {
+    const data = readForm();
+    if (data[key] !== undefined && el.type !== 'checkbox' && el.value !== data[key]) el.value = data[key];
+    scheduleAutosave();
+  });
+}
+
+// se chiudi il popup entro mezzo secondo, salva comunque
+window.addEventListener('blur', () => { if (autosavePending) autosave(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden && autosavePending) autosave(); });
+
+$('profileForm').addEventListener('submit', save);
+$('fill').addEventListener('click', fillActiveTab);
+$('clear').addEventListener('click', clearAll);
+$('exportCsv').addEventListener('click', exportCsv);
+$('clearHistory').addEventListener('click', clearHistory);
+
+// Auto-aggiorna il mese a testo quando si digita il mese numerico
+$('meseNascita').addEventListener('input', () => {
+  const m = parseInt($('meseNascita').value, 10);
+  if (m >= 1 && m <= 12) $('meseNascitaTesto').value = MESI[m - 1];
+});
+
+load();
+loadDocs();

@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <title>Compila Registrazione</title>
+  <style>
+    :root {
+      --bg: #f6f7fb;
+      --card: #ffffff;
+      --border: #d9dde7;
+      --text: #1f2430;
+      --muted: #6b7280;
+      --accent: #2563eb;
+      --accent-dark: #1d4ed8;
+      --ok: #15803d;
+      --err: #b91c1c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      width: 420px;
+      margin: 0;
+      padding: 14px;
+      font: 13px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      color: var(--text);
+      background: var(--bg);
+    }
+    h1 {
+      font-size: 16px;
+      margin: 0 0 10px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    fieldset {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--card);
+      padding: 10px 12px 12px;
+      margin: 0 0 10px;
+    }
+    legend {
+      font-weight: 600;
+      color: var(--accent-dark);
+      padding: 0 4px;
+    }
+    .row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .row.three { grid-template-columns: 1fr 1fr 1fr; }
+    .row.four  { grid-template-columns: 1fr 1fr 1.6fr 1fr; }
+    label {
+      display: block;
+      font-size: 11px;
+      color: var(--muted);
+      margin: 6px 0 2px;
+    }
+    input, select {
+      width: 100%;
+      padding: 6px 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font: inherit;
+      background: #fff;
+    }
+    input:focus, select:focus {
+      outline: 2px solid rgba(37, 99, 235, .35);
+      border-color: var(--accent);
+    }
+    .actions {
+      display: flex;
+      gap: 8px;
+      margin-top: 4px;
+    }
+    button {
+      flex: 1;
+      padding: 9px 10px;
+      border: 0;
+      border-radius: 8px;
+      font: inherit;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    #save   { background: var(--accent); color: #fff; }
+    #save:hover { background: var(--accent-dark); }
+    #fill   { background: #111827; color: #fff; }
+    #fill:hover { background: #000; }
+    #clear  { background: #e5e7eb; color: var(--text); flex: 0 0 auto; }
+    #status {
+      min-height: 18px;
+      margin-top: 8px;
+      font-size: 12px;
+      text-align: center;
+    }
+    #status.ok  { color: var(--ok); }
+    #status.err { color: var(--err); }
+    .hint { font-size: 11px; color: var(--muted); margin: 6px 0 0; }
+    .docinfo { font-size: 11px; color: var(--muted); margin-top: 3px; display: flex; align-items: center; gap: 6px; min-height: 16px; }
+    .docinfo img { height: 28px; border-radius: 3px; border: 1px solid var(--border); }
+    .docinfo button { flex: 0 0 auto; padding: 1px 6px; font-size: 11px; background: #e5e7eb; color: var(--err); border-radius: 4px; }
+    input[type="file"] { padding: 4px; font-size: 11px; }
+    button.secondary { background: #e5e7eb; color: var(--text); font-weight: 500; padding: 6px 8px; font-size: 12px; }
+    .history { max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+    .entry {
+      border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; background: #fafbff;
+      display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; align-items: center; font-size: 12px;
+    }
+    .entry .host { font-weight: 600; grid-column: 1 / -1; display: flex; justify-content: space-between; }
+    .entry .host small { color: var(--muted); font-weight: 400; }
+    .entry code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; background: #fff; padding: 1px 4px; border-radius: 4px; border: 1px solid var(--border); }
+    .entry .btns { display: flex; gap: 4px; }
+    .entry .btns button { flex: 0 0 auto; padding: 2px 6px; font-size: 11px; background: #e5e7eb; color: var(--text); border-radius: 4px; }
+    .entry .del { color: var(--err); }
+  </style>
+</head>
+<body>
+  <h1>⚡ Compila Registrazione <span id="autosaveMark" style="font-size:11px;font-weight:400;color:var(--ok);opacity:0;transition:opacity .3s;margin-left:auto"></span></h1>
+
+  <form id="profileForm" autocomplete="off">
+
+    <fieldset>
+      <legend>Anagrafica</legend>
+      <div class="row">
+        <div>
+          <label for="nome">Nome</label>
+          <input id="nome" name="nome" type="text">
+        </div>
+        <div>
+          <label for="cognome">Cognome</label>
+          <input id="cognome" name="cognome" type="text">
+        </div>
+      </div>
+      <div class="row">
+        <div>
+          <label for="codiceFiscale">Codice Fiscale</label>
+          <input id="codiceFiscale" name="codiceFiscale" type="text" maxlength="16" style="text-transform:uppercase">
+        </div>
+        <div>
+          <label for="sesso">Sesso</label>
+          <select id="sesso" name="sesso">
+            <option value="">—</option>
+            <option value="M">M – Maschio</option>
+            <option value="F">F – Femmina</option>
+          </select>
+        </div>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Nascita</legend>
+      <div class="row four">
+        <div>
+          <label for="giornoNascita">Giorno</label>
+          <input id="giornoNascita" name="giornoNascita" type="text" inputmode="numeric" maxlength="2" placeholder="05">
+        </div>
+        <div>
+          <label for="meseNascita">Mese (nn)</label>
+          <input id="meseNascita" name="meseNascita" type="text" inputmode="numeric" maxlength="2" placeholder="03">
+        </div>
+        <div>
+          <label for="meseNascitaTesto">Mese (testo)</label>
+          <input id="meseNascitaTesto" name="meseNascitaTesto" type="text" placeholder="Marzo (auto)">
+        </div>
+        <div>
+          <label for="annoNascita">Anno</label>
+          <input id="annoNascita" name="annoNascita" type="text" inputmode="numeric" maxlength="4" placeholder="1995">
+        </div>
+      </div>
+      <div class="row three">
+        <div>
+          <label for="comuneNascita">Comune di nascita</label>
+          <input id="comuneNascita" name="comuneNascita" type="text">
+        </div>
+        <div>
+          <label for="provinciaNascitaSigla">Provincia (sigla)</label>
+          <input id="provinciaNascitaSigla" name="provinciaNascitaSigla" type="text" maxlength="2" placeholder="RM" style="text-transform:uppercase">
+        </div>
+        <div>
+          <label for="provinciaNascita">Provincia (estesa)</label>
+          <input id="provinciaNascita" name="provinciaNascita" type="text" placeholder="Roma">
+        </div>
+      </div>
+      <div class="row">
+        <div>
+          <label for="statoNascita">Stato di nascita</label>
+          <input id="statoNascita" name="statoNascita" type="text" placeholder="Italia (per chi è nato all'estero: lo stato)">
+        </div>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Residenza</legend>
+      <div class="row" style="grid-template-columns: 2.2fr 1fr;">
+        <div>
+          <label for="via">Via / Piazza</label>
+          <input id="via" name="via" type="text" placeholder="Via Roma">
+        </div>
+        <div>
+          <label for="civico">Civico</label>
+          <input id="civico" name="civico" type="text" placeholder="12/A">
+        </div>
+      </div>
+      <div class="row four" style="grid-template-columns: 0.8fr 1.6fr 0.7fr 1fr;">
+        <div>
+          <label for="cap">CAP</label>
+          <input id="cap" name="cap" type="text" inputmode="numeric" maxlength="5">
+        </div>
+        <div>
+          <label for="comuneResidenza">Comune</label>
+          <input id="comuneResidenza" name="comuneResidenza" type="text">
+        </div>
+        <div>
+          <label for="provinciaResidenzaSigla">Prov. (sigla)</label>
+          <input id="provinciaResidenzaSigla" name="provinciaResidenzaSigla" type="text" maxlength="2" style="text-transform:uppercase">
+        </div>
+        <div>
+          <label for="provinciaResidenza">Prov. (estesa)</label>
+          <input id="provinciaResidenza" name="provinciaResidenza" type="text">
+        </div>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Documento d'identità</legend>
+      <div class="row">
+        <div>
+          <label for="tipoDocumento">Tipo di documento</label>
+          <select id="tipoDocumento" name="tipoDocumento">
+            <option value="">—</option>
+            <option value="Carta d'identità">Carta d'identità</option>
+            <option value="Patente">Patente di guida</option>
+            <option value="Passaporto">Passaporto</option>
+          </select>
+        </div>
+        <div>
+          <label for="numeroDocumento">Numero documento</label>
+          <input id="numeroDocumento" name="numeroDocumento" type="text" style="text-transform:uppercase">
+        </div>
+      </div>
+      <div class="row">
+        <div>
+          <label for="rilasciatoDa">Rilasciato da</label>
+          <input id="rilasciatoDa" name="rilasciatoDa" type="text" placeholder="Comune di Roma / MIT-UCO / Questura">
+        </div>
+        <div>
+          <label for="nazionalitaRilascio">Nazionalità di rilascio / Cittadinanza</label>
+          <input id="nazionalitaRilascio" name="nazionalitaRilascio" type="text" value="Italia">
+        </div>
+      </div>
+      <div class="row">
+        <div>
+          <label for="comuneRilascio">Comune di rilascio (se diverso)</label>
+          <input id="comuneRilascio" name="comuneRilascio" type="text" placeholder="vuoto = usa 'Rilasciato da'">
+        </div>
+        <div>
+          <label for="provinciaRilascioSigla">Provincia di rilascio (sigla)</label>
+          <input id="provinciaRilascioSigla" name="provinciaRilascioSigla" type="text" maxlength="2" style="text-transform:uppercase" placeholder="vuoto = dedotta dal comune">
+        </div>
+      </div>
+      <div class="row">
+        <div>
+          <label for="dataRilascio">Data di rilascio (gg/mm/aaaa)</label>
+          <input id="dataRilascio" name="dataRilascio" type="text" inputmode="numeric" placeholder="12/05/2021">
+        </div>
+        <div>
+          <label for="dataScadenza">Data di scadenza (gg/mm/aaaa)</label>
+          <input id="dataScadenza" name="dataScadenza" type="text" inputmode="numeric" placeholder="12/05/2031">
+        </div>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Contatti</legend>
+      <div class="row">
+        <div>
+          <label for="professione">Professione (come la chiamano i siti)</label>
+          <input id="professione" name="professione" type="text" placeholder="es. Lavoratore dipendente">
+        </div>
+        <div>
+          <label style="display:flex;align-items:center;gap:6px;margin-top:18px;font-size:12px;color:var(--text)">
+            <input type="checkbox" id="pepNo" name="pepNo" style="width:auto">
+            Non sono una persona politicamente esposta (PEP)
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;margin-top:8px;font-size:12px;color:var(--text)">
+            <input type="checkbox" id="consensiObbligatori" name="consensiObbligatori" style="width:auto" checked>
+            Spunta i consensi obbligatori (termini, privacy, maggiore età)
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;margin-top:8px;font-size:12px;color:var(--text)">
+            <input type="checkbox" id="consensiMarketing" name="consensiMarketing" style="width:auto" checked>
+            Attiva anche i consensi commerciali (newsletter, sms, profilazione)
+          </label>
+        </div>
+      </div>
+      <div class="row">
+        <div>
+          <label for="telefono">Telefono / Cellulare</label>
+          <input id="telefono" name="telefono" type="tel" placeholder="3331234567">
+        </div>
+        <div>
+          <label for="email">Email</label>
+          <input id="email" name="email" type="email">
+        </div>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Immagini del documento (fronte / retro)</legend>
+      <div class="row">
+        <div>
+          <label for="docFronte">Fronte (jpg/png/pdf, max 5 MB)</label>
+          <input id="docFronte" type="file" accept="image/jpeg,image/png,image/gif,application/pdf">
+          <div class="docinfo" id="docFronteInfo"></div>
+        </div>
+        <div>
+          <label for="docRetro">Retro (jpg/png/pdf, max 5 MB)</label>
+          <input id="docRetro" type="file" accept="image/jpeg,image/png,image/gif,application/pdf">
+          <div class="docinfo" id="docRetroInfo"></div>
+        </div>
+      </div>
+      <p class="hint">Si salvano subito alla selezione. Vengono caricati automaticamente nei campi "Scegli file" del documento.</p>
+    </fieldset>
+
+    <fieldset>
+      <legend>Credenziali (nickname + password generati)</legend>
+      <div class="row" style="grid-template-columns: 1.2fr 0.8fr 0.8fr;">
+        <div>
+          <label for="nickBase">Base del nickname</label>
+          <input id="nickBase" name="nickBase" type="text" placeholder="es. andrea (vuoto = casuale)">
+        </div>
+        <div>
+          <label for="nickStyle">Stile</label>
+          <select id="nickStyle" name="nickStyle">
+            <option value="digits">base + numeri</option>
+            <option value="words">parola + parola + numeri</option>
+          </select>
+        </div>
+        <div>
+          <label for="pwdLength">Lunghezza password</label>
+          <input id="pwdLength" name="pwdLength" type="number" min="8" max="32" value="14">
+        </div>
+      </div>
+      <label style="display:flex;align-items:center;gap:6px;margin-top:8px;font-size:12px;color:var(--text)">
+        <input type="checkbox" id="reusePerSite" name="reusePerSite" checked style="width:auto">
+        Riusa le credenziali già generate per lo stesso sito (utile se la registrazione fallisce e riprovi)
+      </label>
+      <div class="row" style="margin-top:6px">
+        <div>
+          <label for="rispostaSegreta">Risposta segreta (domanda di sicurezza)</label>
+          <input id="rispostaSegreta" name="rispostaSegreta" type="text" placeholder="es. Fido">
+        </div>
+        <div>
+          <label for="limiteDeposito">Limite di deposito / ricarica (€)</label>
+          <input id="limiteDeposito" name="limiteDeposito" type="text" inputmode="numeric" placeholder="es. 500 (vuoto = non toccare)">
+        </div>
+        <div>
+          <label for="periodicitaLimite">Periodicità del limite</label>
+          <select id="periodicitaLimite" name="periodicitaLimite">
+            <option value="Mensile">Mensile</option>
+            <option value="Settimanale">Settimanale</option>
+            <option value="Giornaliero">Giornaliero</option>
+          </select>
+        </div>
+      </div>
+      <p class="hint">La domanda di sicurezza viene scelta automaticamente (la prima disponibile): conta solo la risposta, che resta uguale su tutti i siti.</p>
+    </fieldset>
+
+    <fieldset>
+      <legend>Registrazioni salvate</legend>
+      <div id="history" class="history"><p class="hint">Nessuna registrazione ancora.</p></div>
+      <div class="actions" style="margin-top:8px">
+        <button type="button" id="exportCsv" class="secondary">⬇ Esporta CSV</button>
+        <button type="button" id="clearHistory" class="secondary">🗑 Svuota cronologia</button>
+      </div>
+    </fieldset>
+
+    <div class="actions">
+      <button type="submit" id="save" title="I dati si salvano da soli mentre scrivi; questo pulsante li salva subito">💾 Salva dati</button>
+      <button type="button" id="fill">⚡ Compila questa pagina</button>
+      <button type="button" id="import" class="secondary" title="Legge i campi già compilati nella pagina aperta e li salva nel profilo">📥 Importa dalla pagina</button>
+      <button type="button" id="clear" title="Cancella tutti i dati salvati">🗑</button>
+    </div>
+    <div class="actions" style="margin-top:8px">
+      <button type="button" id="exportProfile" class="secondary">⬇ Esporta tutto (JSON)</button>
+      <button type="button" id="importProfile" class="secondary">⬆ Importa da JSON</button>
+      <input type="file" id="importFile" accept="application/json,.json" style="display:none">
+    </div>
+    <div class="actions" style="margin-top:8px">
+      <button type="button" id="copyProfile" class="secondary" title="Mette tutti i dati negli appunti, per passarli a un altro dispositivo">📋 Copia dati</button>
+      <button type="button" id="pasteProfile" class="secondary" title="Incolla qui i dati copiati da un altro dispositivo">📝 Incolla dati</button>
+    </div>
+    <div id="status" role="status"></div>
+    <p class="hint">I dati si salvano da soli a ogni modifica e restano solo in questo browser. In pagina trovi anche il pulsante flottante "⚡ Compila Form".</p>
+  </form>
+
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,195 @@
+package it.andrea.compilaregistrazione
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.webkit.*
+import android.widget.*
+import androidx.appcompat.app.AppCompatActivity
+
+/**
+ * Browser minimo con dentro il motore dell'estensione: si naviga sul sito del bookmaker,
+ * si tocca ⚡ e il form di registrazione viene compilato con i dati salvati nel profilo.
+ *
+ * Il motore è lo stesso file content.js dell'estensione Chrome, caricato dagli asset e
+ * iniettato in ogni pagina insieme a shim.js (che ricrea le API chrome.*).
+ */
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var web: WebView
+    private lateinit var urlBar: EditText
+    private lateinit var progress: ProgressBar
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
+
+    private val fileChooserCode = 1001
+    private val homePage = "https://www.google.com"
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+
+        web = findViewById(R.id.web)
+        urlBar = findViewById(R.id.urlBar)
+        progress = findViewById(R.id.progress)
+
+        setupWebView()
+
+        urlBar.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_DONE) {
+                web.loadUrl(normalizeUrl(urlBar.text.toString())); true
+            } else false
+        }
+
+        findViewById<ImageButton>(R.id.btnBack).setOnClickListener { if (web.canGoBack()) web.goBack() }
+        findViewById<ImageButton>(R.id.btnReload).setOnClickListener { web.reload() }
+        findViewById<Button>(R.id.btnProfile).setOnClickListener {
+            startActivity(Intent(this, ProfileActivity::class.java))
+        }
+        findViewById<Button>(R.id.btnFill).setOnClickListener { compila() }
+        findViewById<Button>(R.id.btnImport).setOnClickListener { importaDallaPagina() }
+
+        web.loadUrl(savedInstanceState?.getString("url") ?: homePage)
+    }
+
+    private fun normalizeUrl(raw: String): String {
+        val t = raw.trim()
+        if (t.isEmpty()) return homePage
+        return when {
+            t.startsWith("http://") || t.startsWith("https://") -> t
+            t.contains(" ") || !t.contains(".") -> "https://www.google.com/search?q=" + Uri.encode(t)
+            else -> "https://$t"
+        }
+    }
+
+    @Suppress("SetJavaScriptEnabled")
+    private fun setupWebView() {
+        with(web.settings) {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            loadWithOverviewMode = true
+            useWideViewPort = true
+            builtInZoomControls = true
+            displayZoomControls = false
+            mediaPlaybackRequiresUserGesture = true
+            javaScriptCanOpenWindowsAutomatically = true
+            // I siti dei bookmaker servono la versione mobile: lasciamo la UA di sistema
+        }
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
+        web.addJavascriptInterface(JsBridge(this), "CRBridge")
+
+        web.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView, url: String) {
+                injectEngine()
+            }
+
+            // Le SPA cambiano pagina senza ricaricare: reinietta quando cambia l'indirizzo
+            override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                urlBar.setText(url)
+                view.postDelayed({ injectEngine() }, 600)
+            }
+
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val u = request.url.toString()
+                // Schemi non web (banca, app esterne): li passa al sistema
+                if (!u.startsWith("http")) {
+                    return try {
+                        startActivity(Intent(Intent.ACTION_VIEW, request.url)); true
+                    } catch (e: Exception) { true }
+                }
+                return false
+            }
+        }
+
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView, newProgress: Int) {
+                progress.progress = newProgress
+                progress.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
+            }
+
+            override fun onConsoleMessage(cm: ConsoleMessage): Boolean {
+                android.util.Log.d("CompilaReg", "${cm.message()} (${cm.lineNumber()})")
+                return true
+            }
+
+            // Serve per i campi "carica documento" dei bookmaker
+            override fun onShowFileChooser(
+                view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams
+            ): Boolean {
+                filePathCallback?.onReceiveValue(null)
+                filePathCallback = callback
+                return try {
+                    startActivityForResult(params.createIntent(), fileChooserCode); true
+                } catch (e: Exception) {
+                    filePathCallback = null; false
+                }
+            }
+        }
+    }
+
+    /** Carica shim.js (API chrome.*) e content.js (motore) dentro la pagina aperta. */
+    private fun injectEngine() {
+        val js = StringBuilder()
+        js.append(asset("shim.js")).append("\n;\n").append(asset("content.js"))
+        web.evaluateJavascript(js.toString(), null)
+    }
+
+    private fun compila() {
+        // Lo stesso comando di debug dell'estensione: fa partire la compilazione nella pagina
+        web.evaluateJavascript(
+            "(function(){ if (!window.chrome || !window.chrome.__crShim) return 'no-engine';" +
+                " document.dispatchEvent(new CustomEvent('cr-autofill-cmd',{detail:'run'})); return 'ok'; })()"
+        ) { res ->
+            if (res != null && res.contains("no-engine")) {
+                injectEngine()
+                web.postDelayed({
+                    web.evaluateJavascript(
+                        "document.dispatchEvent(new CustomEvent('cr-autofill-cmd',{detail:'run'}))", null
+                    )
+                }, 800)
+            }
+        }
+    }
+
+    /** Legge i dati dalla pagina aperta (anche schede anagrafiche di sola lettura) e li salva nel profilo. */
+    private fun importaDallaPagina() {
+        val vai = {
+            web.evaluateJavascript(
+                "document.dispatchEvent(new CustomEvent('cr-autofill-cmd',{detail:'scrape'}))", null
+            )
+        }
+        web.evaluateJavascript("!!(window.chrome && window.chrome.__crShim)") { res ->
+            if (res == "true") vai() else { injectEngine(); web.postDelayed({ vai() }, 800) }
+        }
+    }
+
+    private fun asset(name: String): String = try {
+        assets.open(name).bufferedReader().use { it.readText() }
+    } catch (e: Exception) { "" }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == fileChooserCode) {
+            val cb = filePathCallback ?: return
+            filePathCallback = null
+            cb.onReceiveValue(
+                if (resultCode == Activity.RESULT_OK) WebChromeClient.FileChooserParams.parseResult(resultCode, data)
+                else null
+            )
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("url", web.url)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (web.canGoBack()) web.goBack() else @Suppress("DEPRECATION") super.onBackPressed()
+    }
+}
