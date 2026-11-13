@@ -997,7 +997,7 @@
         const sc = score(def, d);
         if (sc > bestScore) { best = def; bestScore = sc; }
       }
-      if (best && bestScore >= 40) matches.push({ d, def: best, score: bestScore });
+      if (best && bestScore >= 40) matches.push({ d, def: best, score: bestScore, etichetta: (d.label || d.attrs || '').slice(0, 40) });
     }
 
     // Euristica "step codice fiscale" (Lottomatica/GoldBet/Planetwin): comune/provincia/nazione SENZA contesto
@@ -1279,13 +1279,31 @@
 
   const DOCS_KEY = 'autofillDocs';
 
-  function dataUrlToFile(doc) {
-    const [meta, b64] = doc.dataUrl.split(',');
-    const mime = (meta.match(/data:([^;]+)/) || [])[1] || doc.type || 'application/octet-stream';
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return new File([bytes], doc.name || 'documento', { type: mime, lastModified: Date.now() });
+  /**
+   * Da data URL a File. Si usa fetch perché regge anche i casi che fanno fallire atob:
+   * base64 con a capo o spazi, codifica url-safe, data URL non in base64.
+   */
+  async function dataUrlToFile(doc) {
+    const mime = (String(doc.dataUrl).match(/^data:([^;,]+)/) || [])[1] || doc.type || 'application/octet-stream';
+    const nome = doc.name || 'documento';
+    try {
+      const blob = await (await fetch(doc.dataUrl)).blob();
+      return new File([blob], nome, { type: blob.type || mime, lastModified: Date.now() });
+    } catch (e) {
+      // Ripiego: pulizia del base64 e decodifica a mano
+      try {
+        let b64 = String(doc.dataUrl).split(',')[1] || '';
+        b64 = b64.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+        while (b64.length % 4) b64 += '=';
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return new File([bytes], nome, { type: mime, lastModified: Date.now() });
+      } catch (e2) {
+        segnala('immagine del documento illeggibile', e2);
+        return null;
+      }
+    }
   }
 
   function collectFileInputs(root = document, acc = []) {
@@ -1338,8 +1356,8 @@
   async function uploadDocuments() {
     const res = await chrome.storage.local.get(DOCS_KEY);
     const docs = res[DOCS_KEY] || {};
-    const fronte = docs.fronte ? dataUrlToFile(docs.fronte) : null;
-    const retro = docs.retro ? dataUrlToFile(docs.retro) : null;
+    const fronte = docs.fronte ? await dataUrlToFile(docs.fronte) : null;
+    const retro = docs.retro ? await dataUrlToFile(docs.retro) : null;
     if (!fronte && !retro) {
       if (collectFileInputs().length) REPORT.note.push('la pagina chiede un documento ma nel profilo non ci sono foto salvate');
       return 0;
@@ -2087,8 +2105,12 @@
     }
 
     for (const el of failed) {
+      // Campi spariti col cambio di passo, o che intanto risultano compilati, non sono problemi
+      if (!el.isConnected) continue;
+      if (String(el.value || '').trim() || (el.tagName === 'SELECT' && el.selectedIndex > 0)) continue;
       const d = plan.find((p) => p.d.el === el);
-      REPORT.nonRiusciti.push(d ? `${d.def.key} (${(labelTextFor(el) || el.name || el.id || '?').slice(0, 30)})` : (el.name || el.id || '?'));
+      // L'etichetta è quella letta al momento del piano: dopo un cambio di passo il campo può non esserci più
+      REPORT.nonRiusciti.push(d ? `${d.def.key} (${d.etichetta || el.name || el.id || '?'})` : (el.name || el.id || '?'));
     }
     try {
       const riconosciuti = new Set(plan.map((p) => p.d.el));
