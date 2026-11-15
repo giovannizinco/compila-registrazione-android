@@ -1707,7 +1707,8 @@
       el.style.outlineOffset = '2px';
       el.scrollIntoView?.({ block: 'center' });
     } catch (_) {}
-    (window.__crManualFields ||= []).push(label);
+    // Si tiene anche l'elemento: se più tardi il campo viene compilato, l'avviso va ritirato
+    (window.__crManualFields ||= []).push({ el, label });
   }
 
   async function fillWidgetSelect(el, def, value) {
@@ -2000,7 +2001,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.38'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.39'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
@@ -2294,8 +2295,24 @@
 
     // Captcha: non lo tocchiamo mai (va completato a mano), ma lo segnaliamo
     const hasCaptcha = !!document.querySelector('iframe[src*="recaptcha" i], iframe[src*="hcaptcha" i], iframe[src*="turnstile" i], .g-recaptcha, .h-captcha, [class*="captcha" i]');
-    if (hasCaptcha) (window.__crManualFields ||= []).push('captcha');
-    const manual = [...new Set(window.__crManualFields || [])];
+    if (hasCaptcha) (window.__crManualFields ||= []).push({ el: null, label: 'captcha' });
+    // Un campo segnalato prima e poi compilato (es. comune sbloccato dalla scossa) non va più elencato
+    const manual = [...new Set((window.__crManualFields || []).filter((m) => {
+      const el = m && typeof m === 'object' ? m.el : null;
+      if (!el) return true;
+      if (!el.isConnected) return false;
+      let pieno = !!String(el.value || '').trim() || (el.tagName === 'SELECT' && el.selectedIndex > 0);
+      if (!pieno && !['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName)) {
+        const testo = norm(el.textContent || '');
+        pieno = !!testo && !/selezion|scegli|choose|^select/.test(testo);
+      }
+      if (pieno) { try { el.style.outline = ''; el.style.outlineOffset = ''; } catch (_) {} }
+      return !pieno;
+    }).map((m) => (typeof m === 'string' ? m : m.label)))];
+    window.__crManualFields = (window.__crManualFields || []).filter((m) => {
+      const l = typeof m === 'string' ? m : m.label;
+      return manual.includes(l);
+    });
     const manualMsg = manual.length ? ` · da scegliere a mano: ${manual.join(', ')}` : '';
     const total = filled + uploaded + consensi;
     return { filled: total, uploaded, credentials: usedCreds2 ? profile.__creds : null, credsMsg, docMsg: docMsg + consensiMsg + manualMsg };
