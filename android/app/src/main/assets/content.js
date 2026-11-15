@@ -1092,10 +1092,28 @@
     return matches; // ordine del DOM → importante per gli step progressivi
   }
 
+  /**
+   * Ordina i campi come stanno nella pagina. È importante: le tendine a catena
+   * (nazione → provincia → comune) funzionano solo se il "padre" viene scelto prima del
+   * "figlio", altrimenti ogni scelta azzera quella successiva. I widget custom vengono
+   * raccolti in coda (e al contrario), quindi senza questo riordino l'ordine sarebbe sbagliato.
+   */
+  function ordinaPerPagina(lista) {
+    return lista.slice().sort((a, b) => {
+      const ea = a.d ? a.d.el : a, eb = b.d ? b.d.el : b;
+      if (!ea || !eb || ea === eb) return 0;
+      let pos = 0;
+      try { pos = ea.compareDocumentPosition(eb); } catch (_) { return 0; }
+      if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+      if (pos & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+      return 0;
+    });
+  }
+
   function planFill(fields, profile) {
-    return matchFields(fields)
+    return ordinaPerPagina(matchFields(fields)
       .map((m) => ({ ...m, value: m.def.value(profile, m.d) }))
-      .filter((m) => (Array.isArray(m.value) ? m.value.some(Boolean) : Boolean(m.value)));
+      .filter((m) => (Array.isArray(m.value) ? m.value.some(Boolean) : Boolean(m.value))));
   }
 
   /* ------------------------------------------------------------------ */
@@ -2024,7 +2042,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.42'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.43'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
@@ -2180,10 +2198,19 @@
     const selectPieni = [];   // select riempiti da noi: servono per "scuotere" le liste dipendenti
     const valoriScelti = new Map(); // select → valore che abbiamo scelto (per rimetterlo se il sito lo cambia)
     let scosse = 0;           // al massimo due per compilazione, per non allungare i tempi
-    for (const item of plan) {
+    const senzaVoci = (el) => el && el.tagName === 'SELECT'
+      && !Array.from(el.options).filter((o) => !isPlaceholderOption(o)).length;
+    for (let i = 0; i < plan.length; i++) {
+      const item = plan[i];
       if (await fillOne(item)) {
         filled++; window.__crRiempito = true;
         if (item.d.el.tagName === 'SELECT') { selectPieni.push(item.d.el); valoriScelti.set(item.d.el, item.d.el.value); }
+        // Tendina a catena: se il campo successivo aspetta la lista che questa scelta fa arrivare
+        // (provincia → comune), le si danno fino a 3 secondi invece di passare oltre
+        const dopo = plan[i + 1] && plan[i + 1].d.el;
+        if (dopo && senzaVoci(dopo)) {
+          for (let w = 0; w < 6 && senzaVoci(dopo); w++) await sleep(500);
+        }
       } else failed.add(item.d.el);
       await randomDelay();
     }
