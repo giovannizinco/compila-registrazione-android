@@ -1895,7 +1895,11 @@
     if (ctrlId) {
       const box = document.getElementById(ctrlId) || el.getRootNode().getElementById?.(ctrlId);
       if (box) {
-        const opts = Array.from(box.querySelectorAll('[role="option"], li, option, div')).filter((o) => isVisible(o) && (o.textContent || '').trim());
+        // Il menu indicato da aria-controls è per forza quello di questo campo: se da chiuso
+        // ha altezza 0 (Tombola) le voci risultano "invisibili", ma vanno usate lo stesso.
+        const tutte = Array.from(box.querySelectorAll('[role="option"], li, option, div')).filter((o) => (o.textContent || '').trim());
+        const visibili = tutte.filter(isVisible);
+        const opts = visibili.length ? visibili : tutte;
         if (opts.length) return opts;
       }
     }
@@ -2042,7 +2046,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.43'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.44'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
@@ -2283,6 +2287,15 @@
         let mosso = false;
         for (const item of vuoti) {
           const el = item.d.el;
+          // Tendina custom: la sua lista (aria-controls) può arrivare con qualche secondo di
+          // ritardo dopo la scelta della provincia: conviene aspettarla prima di riprovare
+          if (el.tagName !== 'SELECT') {
+            const idLista = el.getAttribute && (el.getAttribute('aria-controls') || el.getAttribute('aria-owns'));
+            const lista = idLista ? document.getElementById(idLista) : null;
+            if (lista) {
+              for (let w = 0; w < 8 && lista.querySelectorAll('[role="option"], li').length <= 1; w++) await sleep(400);
+            }
+          }
           // Select nativo senza voci: le fa arrivare scuotendo il select precedente
           if (el.tagName === 'SELECT' && !vociVere(el)) {
             if (scosse >= 2 || !(await scuotiSelectPrecedente(el, selectPieni))) continue;
