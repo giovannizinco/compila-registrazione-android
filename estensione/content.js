@@ -2024,7 +2024,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.41'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.42'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
@@ -2178,11 +2178,12 @@
     let filled = 0;
     const failed = new Set(); // campi NON riusciti al primo passaggio (es. select le cui opzioni arrivano dopo)
     const selectPieni = [];   // select riempiti da noi: servono per "scuotere" le liste dipendenti
+    const valoriScelti = new Map(); // select → valore che abbiamo scelto (per rimetterlo se il sito lo cambia)
     let scosse = 0;           // al massimo due per compilazione, per non allungare i tempi
     for (const item of plan) {
       if (await fillOne(item)) {
         filled++; window.__crRiempito = true;
-        if (item.d.el.tagName === 'SELECT') selectPieni.push(item.d.el);
+        if (item.d.el.tagName === 'SELECT') { selectPieni.push(item.d.el); valoriScelti.set(item.d.el, item.d.el.value); }
       } else failed.add(item.d.el);
       await randomDelay();
     }
@@ -2198,8 +2199,8 @@
     const attempts = new Map(); // elemento → tentativi fatti
     plan.forEach((p) => attempts.set(p.d.el, 1));
     let plan2 = [];
-    const scadenzaRitocchi = Date.now() + 25000; // i ritocchi non devono allungare troppo la compilazione
-    for (let round = 0; round < 7; round++) {
+    const scadenzaRitocchi = Date.now() + 15000; // i ritocchi non devono allungare troppo la compilazione
+    for (let round = 0; round < 5; round++) {
       if (Date.now() > scadenzaRitocchi) break;
       await sleep(500 * (round + 1)); // attese crescenti: alcune liste (comune di nascita) arrivano dopo secondi
       const candidates = planFill(collectFields(), profile).filter((p) => {
@@ -2224,7 +2225,7 @@
         attempts.set(item.d.el, (attempts.get(item.d.el) || 0) + 1);
         if (await fillOne(item)) {
           filled++; progressed = true; plan2.push(item); failed.delete(item.d.el);
-          if (item.d.el.tagName === 'SELECT') selectPieni.push(item.d.el);
+          if (item.d.el.tagName === 'SELECT') { selectPieni.push(item.d.el); valoriScelti.set(item.d.el, item.d.el.value); }
           window.__crRiempito = true;   // da qui in poi "Registrati" è l'invio finale, non l'ingresso
           const v = String(item.value === undefined ? '' : item.value);
           REPORT.compilati.push(`${item.def.key} = ${item.def.key.startsWith('password') ? '•'.repeat(8) : v.slice(0, 40)}`);
@@ -2263,13 +2264,25 @@
           }
           if (await fillOne(item)) {
             filled++; mosso = true; failed.delete(el);
-            if (el.tagName === 'SELECT') selectPieni.push(el);
+            if (el.tagName === 'SELECT') { selectPieni.push(el); valoriScelti.set(el, el.value); }
             REPORT.compilati.push(`${item.def.key} = ${String(item.value === undefined ? '' : item.value).slice(0, 40)}`);
           }
         }
         if (!mosso) break;
       }
     } catch (e) { segnala('riparazione cascate', e); }
+
+    // Rete di sicurezza: nessun select deve restare su un valore che non abbiamo scelto noi
+    // (una scossa mal riuscita lascerebbe, ad esempio, la provincia sbagliata)
+    try {
+      for (const [el, atteso] of valoriScelti) {
+        if (!el.isConnected || !atteso || el.value === atteso) continue;
+        const setter = nativeSetter(el);
+        if (setter) setter.call(el, atteso); else el.value = atteso;
+        fire(el, 'input'); fire(el, 'change');
+        REPORT.note.push(`rimesso ${el.name || el.id || 'un campo'} su "${atteso}"`);
+      }
+    } catch (e) { segnala('ripristino valori', e); }
 
     // L'elenco dei campi non riusciti si scrive alla fine: domande segrete, consensi e
     // caricamento documento arrivano dopo e possono aver sistemato il campo nel frattempo.
@@ -2714,7 +2727,9 @@
 
   async function runWizard(maxPassi = 8) {
     let filled = 0, passi = 0, motivo = '', ultimo = {}, schedeOk = 0;
+    const scadenza = Date.now() + 180000; // mai più di tre minuti filati: meglio fermarsi e dirlo
     for (let i = 0; i <= maxPassi; i++) {
+      if (Date.now() > scadenza) { motivo = 'tempo scaduto: controlla la pagina e rilancia'; break; }
       // Banner dei cookie: va tolto di mezzo, altrimenti copre il modulo
       try { if (await chiudiBannerCookie()) await sleep(600); } catch (e) { segnala('banner cookie', e); }
       // Schermata "come vuoi registrarti?": prende la via classica e poi compila
