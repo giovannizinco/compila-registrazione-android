@@ -538,7 +538,11 @@
       match: /\b(stato|nazione|paese|country|nation)\b/,
       context: RX_NASCITA,
       requireContext: true,
-      value: (p) => p.statoNascita || 'Italia'
+      // Alcune tendine elencano i paesi in inglese (Tombola: "Italy"), quindi si provano più forme
+      value: (p) => {
+        const s = (p.statoNascita || 'Italia').trim();
+        return /^italia$/i.test(s) ? [s, 'Italy', 'ITA', 'IT'] : [s];
+      }
     },
 
     /* --- Residenza --- */
@@ -1915,6 +1919,33 @@
   /*  Esecuzione                                                         */
   /* ------------------------------------------------------------------ */
 
+  /**
+   * Select dipendente ancora senza voci (es. "Comune di nascita"): rimette in moto il select
+   * precedente che abbiamo già compilato, passando per un'altra voce e tornando su quella giusta.
+   * Alcuni siti caricano la lista figlia solo quando il valore del padre cambia per davvero.
+   */
+  async function scuotiSelectPrecedente(el, pieni) {
+    for (let i = pieni.length - 1; i >= 0; i--) {
+      const p = pieni[i];
+      if (!p || !p.isConnected || p === el || !p.value || p.__crScosso) continue;
+      // deve trovarsi PRIMA del campo da sbloccare
+      if (!(p.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+      const buono = p.value;
+      const altro = Array.from(p.options).find((o) => !isPlaceholderOption(o) && o.value !== buono);
+      if (!altro) continue;
+      p.__crScosso = true;
+      const setter = nativeSetter(p);
+      const metti = (v) => { if (setter) setter.call(p, v); else p.value = v; fire(p, 'input'); fire(p, 'change'); };
+      metti(altro.value);
+      await sleep(600);
+      metti(buono);
+      await sleep(1500);
+      console.log('[Compila Registrazione] scossa su', p.name || p.id, '→ lista dipendente ricaricata?');
+      return true;
+    }
+    return false;
+  }
+
   async function fillOne({ d, def, value }) {
     const el = d.el;
     try {
@@ -2121,8 +2152,12 @@
 
     let filled = 0;
     const failed = new Set(); // campi NON riusciti al primo passaggio (es. select le cui opzioni arrivano dopo)
+    const selectPieni = [];   // select riempiti da noi: servono per "scuotere" le liste dipendenti
     for (const item of plan) {
-      if (await fillOne(item)) { filled++; window.__crRiempito = true; } else failed.add(item.d.el);
+      if (await fillOne(item)) {
+        filled++; window.__crRiempito = true;
+        if (item.d.el.tagName === 'SELECT') selectPieni.push(item.d.el);
+      } else failed.add(item.d.el);
       await randomDelay();
     }
 
@@ -2137,7 +2172,7 @@
     const attempts = new Map(); // elemento → tentativi fatti
     plan.forEach((p) => attempts.set(p.d.el, 1));
     let plan2 = [];
-    for (let round = 0; round < 5; round++) {
+    for (let round = 0; round < 7; round++) {
       await sleep(500 * (round + 1)); // attese crescenti: alcune liste (comune di nascita) arrivano dopo secondi
       const candidates = planFill(collectFields(), profile).filter((p) => {
         const n = attempts.get(p.d.el) || 0;
@@ -2145,32 +2180,54 @@
         return n < 3 && (isEmpty(p.d.el) || failed.has(p.d.el)) && !['password', 'passwordConferma'].includes(p.def.key);
       });
       if (!candidates.length) break;
-      let progressed = false;
+      let progressed = false, inAttesa = false;
       for (const item of candidates) {
         // select dipendente ancora vuoto: dagli tempo di caricarsi invece di sprecare un tentativo
         if (item.d.el.tagName === 'SELECT') {
-          for (let w = 0; w < 6 && Array.from(item.d.el.options).filter((o) => !isPlaceholderOption(o)).length === 0; w++) await sleep(500);
+          const attese = round < 3 ? 6 : 2; // nei giri finali si aspetta meno, per non allungare troppo
+          for (let w = 0; w < attese && Array.from(item.d.el.options).filter((o) => !isPlaceholderOption(o)).length === 0; w++) await sleep(500);
+          // Se le voci non sono ancora arrivate (comune che dipende dalla provincia) non si spreca
+          // un tentativo: si riprova al giro dopo, quando la provincia sarà stata scelta
+          if (!Array.from(item.d.el.options).filter((o) => !isPlaceholderOption(o)).length) {
+            inAttesa = true;
+            // Tombola: la lista dei comuni arriva solo quando il valore della provincia CAMBIA
+            // davvero. Se la scelta era già stata fatta prima che il sito agganciasse i suoi
+            // gestori, una "scossa" (altra voce e poi di nuovo quella giusta) la fa arrivare.
+            try { if (await scuotiSelectPrecedente(item.d.el, selectPieni)) inAttesa = true; }
+            catch (e) { segnala('scossa select dipendente', e); }
+            continue;
+          }
         }
         attempts.set(item.d.el, (attempts.get(item.d.el) || 0) + 1);
         if (await fillOne(item)) {
           filled++; progressed = true; plan2.push(item); failed.delete(item.d.el);
+          if (item.d.el.tagName === 'SELECT') selectPieni.push(item.d.el);
           window.__crRiempito = true;   // da qui in poi "Registrati" è l'invio finale, non l'ingresso
           const v = String(item.value === undefined ? '' : item.value);
           REPORT.compilati.push(`${item.def.key} = ${item.def.key.startsWith('password') ? '•'.repeat(8) : v.slice(0, 40)}`);
         }
         await randomDelay();
       }
-      if (!progressed && round >= 1) break; // niente di nuovo per due giri: stop
+      if (!progressed && !inAttesa && round >= 1) break; // niente di nuovo per due giri (e nessuna lista in arrivo): stop
     }
 
-    for (const el of failed) {
-      // Campi spariti col cambio di passo, o che intanto risultano compilati, non sono problemi
-      if (!el.isConnected) continue;
-      if (String(el.value || '').trim() || (el.tagName === 'SELECT' && el.selectedIndex > 0)) continue;
-      const d = plan.find((p) => p.d.el === el);
-      // L'etichetta è quella letta al momento del piano: dopo un cambio di passo il campo può non esserci più
-      REPORT.nonRiusciti.push(d ? `${d.def.key} (${d.etichetta || el.name || el.id || '?'})` : (el.name || el.id || '?'));
-    }
+    // L'elenco dei campi non riusciti si scrive alla fine: domande segrete, consensi e
+    // caricamento documento arrivano dopo e possono aver sistemato il campo nel frattempo.
+    const registraNonRiusciti = () => {
+      for (const el of failed) {
+        // Campi spariti col cambio di passo, o che intanto risultano compilati, non sono problemi
+        if (!el.isConnected) continue;
+        if (String(el.value || '').trim() || (el.tagName === 'SELECT' && el.selectedIndex > 0)) continue;
+        // Widget senza value (div di Material UI e simili): se il testo non è più il segnaposto è a posto
+        if (!['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName)) {
+          const testo = norm(el.textContent || '');
+          if (testo && !/selezion|scegli|choose|^select/.test(testo)) continue;
+        }
+        const d = plan.find((p) => p.d.el === el);
+        // L'etichetta è quella letta al momento del piano: dopo un cambio di passo il campo può non esserci più
+        REPORT.nonRiusciti.push(d ? `${d.def.key} (${d.etichetta || el.name || el.id || '?'})` : (el.name || el.id || '?'));
+      }
+    };
     try {
       const riconosciuti = new Set(plan.map((p) => p.d.el));
       for (const el of fields) {
@@ -2210,6 +2267,7 @@
     let consensi = 0;
     try { consensi = await fillConsents(profile); } catch (e) { segnala('consensi', e); }
     const consensiMsg = consensi ? ` · ${consensi} consensi` : '';
+    try { registraNonRiusciti(); } catch (e) { segnala('elenco non riusciti', e); }
 
     // Captcha: non lo tocchiamo mai (va completato a mano), ma lo segnaliamo
     const hasCaptcha = !!document.querySelector('iframe[src*="recaptcha" i], iframe[src*="hcaptcha" i], iframe[src*="turnstile" i], .g-recaptcha, .h-captcha, [class*="captcha" i]');
