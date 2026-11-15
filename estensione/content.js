@@ -289,6 +289,17 @@
   /*  Descrittore testuale del campo                                     */
   /* ------------------------------------------------------------------ */
 
+  /** Testo di un contenitore senza l'elenco delle voci (altrimenti "Comune" di un menu
+   *  finirebbe nell'etichetta di un campo che comune non è). */
+  function testoSenzaOpzioni(node) {
+    try {
+      const c = node.cloneNode(true);
+      c.querySelectorAll('[role="listbox"], [role="option"], ul, ol, option, datalist, [class*="menu" i], [class*="option" i], [class*="item" i]')
+        .forEach((n) => n.remove());
+      return c.textContent || '';
+    } catch (_) { return node.textContent || ''; }
+  }
+
   function labelTextFor(el) {
     const parts = [];
     const doc = el.getRootNode();
@@ -307,7 +318,7 @@
     // Select nascosto da select2/chosen: usa il testo del contenitore custom (placeholder/titolo)
     if (el.tagName === 'SELECT') {
       const c = enhancedSelectContainer(el);
-      if (c) parts.push(c.textContent);
+      if (c) parts.push(testoSenzaOpzioni(c));
     }
     // label genitore
     const parentLabel = el.closest('label');
@@ -618,7 +629,7 @@
     },
     {
       key: 'rilasciatoDa',
-      match: /\b(rilasciato da|rilasciata da|rilasciato|rilascio ente|ente di rilascio|ente rilascio|ente emittente|ente emettitore|emettitore|emittente|autorita di rilascio|autorita|emesso da|issued by|issuer|issuing ?authority|issuing ?body|luogo di rilascio|luogo di emissione|luogo emissione|place of issue|rilasciatoda|enterilascio|document release place)\b/,
+      match: /\b(rilasciato da|rilasciata da|rilasciato|rilascio ente|ente|ente di rilascio|ente rilascio|ente emittente|ente emettitore|emettitore|emittente|autorita di rilascio|autorita|emesso da|issued by|issuer|issuing ?authority|issuing ?body|luogo di rilascio|luogo di emissione|luogo emissione|place of issue|rilasciatoda|enterilascio|document release place)\b/,
       exclude: /\b(data|date|nazion|nation|country|paese|stato)\b/,
       value: (p) => p.rilasciatoDa
     },
@@ -996,9 +1007,16 @@
 
     if (s === 0) return 0;
 
-    // Definizioni che valgono solo se la label chiede DUE dati insieme (via + civico)
+    // Definizioni che valgono solo se un UNICO campo chiede DUE dati insieme (via + civico).
+    // Le due parole devono stare nella stessa fonte: altrimenti "Numero civico" dentro una
+    // sezione "Indirizzo" (o un name tipo BillingAddress.House) sembrerebbe un campo doppio.
     if (def.requireAlso) {
-      if (!def.requireAlso.test(text)) return 0;
+      // Se l'etichetta parla SOLO del civico ("Numero civico"), il campo doppio non c'entra,
+      // qualunque cosa dicano name/id (BillingAddress.House e simili)
+      if (d.label && def.requireAlso.test(d.label) && !def.match.test(d.label)) return 0;
+      const insieme = (def.match.test(d.label) && def.requireAlso.test(d.label))
+        || (def.match.test(d.attrs) && def.requireAlso.test(d.attrs));
+      if (!insieme) return 0;
       s += 60; // deve battere 'civico', che su quella label fa match da solo
     }
 
@@ -1011,6 +1029,11 @@
       else if (def.requireContext) s -= 60;
     }
     if (def.antiContext && (def.antiContext.test(ctx) || def.antiContext.test(d.attrs))) s -= 50;
+
+    // Via, civico e CAP si scrivono: una tendina con quel nome è quasi sempre il comune
+    // (i name tipo "BillingAddress.ItalyResidentTown" contengono "address" e trarrebbero in inganno)
+    if (['via', 'indirizzoCompleto', 'civico', 'cap'].includes(def.key)
+      && (d.el.tagName === 'SELECT' || d.el.__crWidgetSelect)) s -= 120;
 
     // 6. coerenza tipo
     if (def.key === 'email' && d.type === 'email') s += 20;
@@ -2001,7 +2024,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.39'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.41'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
@@ -2211,23 +2234,36 @@
       if (!progressed && !inAttesa && round >= 1) break; // niente di nuovo per due giri (e nessuna lista in arrivo): stop
     }
 
-    // Cascate bloccate (Tombola: i comuni arrivano solo se il valore della provincia CAMBIA
-    // davvero). Qui i select "padre" sono tutti compilati: si scuote quello più vicino e,
-    // appena la lista arriva, si completa il campo.
+    // Cascate bloccate: liste che si popolano solo dopo che il campo "padre" è stato scelto
+    // (Tombola: i comuni di nascita arrivano solo se la provincia CAMBIA davvero; quelli di
+    // residenza arrivano dopo, quando il menu era già stato aperto a vuoto). Qui tutti i padri
+    // sono compilati, quindi basta riprovare — e per i select nativi dare una "scossa".
     try {
-      for (let giro = 0; giro < 2 && scosse < 2; giro++) {
-        const vuoti = planFill(collectFields(), profile).filter((p) => p.d.el.tagName === 'SELECT'
-          && !p.d.el.value
-          && !Array.from(p.d.el.options).filter((o) => !isPlaceholderOption(o)).length);
+      const vociVere = (el) => Array.from(el.options || []).filter((o) => !isPlaceholderOption(o)).length;
+      const segnaposto = (el) => {
+        const t = norm(el.textContent || '');
+        return !t || /selezion|scegli|choose|^select|^--/.test(t);
+      };
+      for (let giro = 0; giro < 2; giro++) {
+        const vuoti = planFill(collectFields(), profile).filter((p) => {
+          const el = p.d.el;
+          if (el.tagName === 'SELECT') return !el.value;
+          if (['INPUT', 'TEXTAREA'].includes(el.tagName)) return false;
+          return segnaposto(el);   // tendine custom rimaste sul "Per favore seleziona"
+        });
         if (!vuoti.length) break;
         let mosso = false;
         for (const item of vuoti) {
-          if (!(await scuotiSelectPrecedente(item.d.el, selectPieni))) continue;
-          scosse++; mosso = true;
-          for (let w = 0; w < 8 && !Array.from(item.d.el.options).filter((o) => !isPlaceholderOption(o)).length; w++) await sleep(400);
+          const el = item.d.el;
+          // Select nativo senza voci: le fa arrivare scuotendo il select precedente
+          if (el.tagName === 'SELECT' && !vociVere(el)) {
+            if (scosse >= 2 || !(await scuotiSelectPrecedente(el, selectPieni))) continue;
+            scosse++;
+            for (let w = 0; w < 8 && !vociVere(el); w++) await sleep(400);
+          }
           if (await fillOne(item)) {
-            filled++; failed.delete(item.d.el);
-            selectPieni.push(item.d.el);
+            filled++; mosso = true; failed.delete(el);
+            if (el.tagName === 'SELECT') selectPieni.push(el);
             REPORT.compilati.push(`${item.def.key} = ${String(item.value === undefined ? '' : item.value).slice(0, 40)}`);
           }
         }
