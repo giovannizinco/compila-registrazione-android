@@ -1973,7 +1973,15 @@
   async function scuotiSelectPrecedente(el, pieni) {
     // Si sceglie il select PIÙ VICINO fra quelli che stanno prima (la provincia, non la nazione:
     // scuotere la nazione azzererebbe anche la provincia)
+    // Un select "specchiato" da una tendina custom non va toccato: il sito lo riscrive da sé
+    const specchiato = (p) => {
+      try {
+        return !!(p.closest('.fh-dropdown, [class*="dropdown" i]')
+          || (p.id && p.ownerDocument.getElementById(p.id + '-menu-button')));
+      } catch (_) { return false; }
+    };
     const prima = pieni.filter((p) => p && p.isConnected && p !== el && p.value && !p.__crScosso
+      && !specchiato(p)
       && (p.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
     prima.sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1);
     const p = prima[prima.length - 1];
@@ -2046,7 +2054,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.44'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.45'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
@@ -2296,11 +2304,18 @@
               for (let w = 0; w < 8 && lista.querySelectorAll('[role="option"], li').length <= 1; w++) await sleep(400);
             }
           }
-          // Select nativo senza voci: le fa arrivare scuotendo il select precedente
+          // Select nativo senza voci: si aspetta che la lista arrivi. NON si "scuote" più il
+          // campo precedente: su alcuni siti (Tombola) il valore rimesso veniva poi riscritto
+          // dal sito con quello sbagliato. Con l'ordine di pagina la scossa non serve.
           if (el.tagName === 'SELECT' && !vociVere(el)) {
-            if (scosse >= 2 || !(await scuotiSelectPrecedente(el, selectPieni))) continue;
-            scosse++;
             for (let w = 0; w < 8 && !vociVere(el); w++) await sleep(400);
+            // Ultima spiaggia: scuotere il campo precedente. Solo per select "veri": se il sito
+            // li specchia in una tendina sua (Tombola) il valore rimesso verrebbe riscritto male.
+            if (!vociVere(el) && scosse < 2 && await scuotiSelectPrecedente(el, selectPieni)) {
+              scosse++;
+              for (let w = 0; w < 8 && !vociVere(el); w++) await sleep(400);
+            }
+            if (!vociVere(el)) continue;
           }
           if (await fillOne(item)) {
             filled++; mosso = true; failed.delete(el);
