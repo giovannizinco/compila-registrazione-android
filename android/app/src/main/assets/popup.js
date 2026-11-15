@@ -46,6 +46,7 @@ function readForm() {
   const data = {};
   for (const key of FIELDS) data[key] = ($(key).value || '').trim();
   for (const key of CHECKBOXES) data[key] = $(key).checked;
+  data.flagsV = 2; // le spunte salvate da qui sono scelte vere e proprie (vedi flagOn in content.js)
   data.pwdLength = Math.min(32, Math.max(8, parseInt(data.pwdLength, 10) || 14));
   data.nickBase = data.nickBase.toLowerCase().replace(/[^a-z0-9._-]/g, '');
 
@@ -81,7 +82,11 @@ function writeForm(data) {
     else if (key === 'nickStyle') $(key).value = 'digits';
     else $(key).value = '';
   }
-  for (const key of CHECKBOXES) $(key).checked = data[key] !== undefined ? Boolean(data[key]) : (key === 'reusePerSite');
+  // Le caselle nuove (aggiunte dopo che il profilo era già stato salvato) devono restare
+  // sul valore predefinito scritto nella pagina, non diventare "spente" per inerzia.
+  for (const key of CHECKBOXES) {
+    if (data[key] !== undefined) $(key).checked = Boolean(data[key]);
+  }
 }
 
 let caricato = false;

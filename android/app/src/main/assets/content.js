@@ -94,14 +94,30 @@
 
   /** Input readonly che fa da "toggle" di una tendina custom (Eurobet: input readonly + <ul><li role=option>). */
   function isCustomSelectToggle(el) {
-    if (el.tagName !== 'INPUT' || !el.readOnly) return false;
+    if (el.tagName !== 'INPUT') return false;
+    // Material UI / Angular Material: l'input vero non è readonly ma è nascosto (tabindex -1);
+    // il controllo da cliccare è un fratello che apre il menu in un portale sotto <body>.
+    const cls = String(el.className || '');
+    const nativoDiWidget = /select-nativeinput|muiselect|mat-select|v-select|ant-select/i.test(cls)
+      || (el.tabIndex === -1 && !!el.closest('.MuiSelect-root, .MuiInputBase-root, .mat-mdc-select, .ant-select'));
+    if (!el.readOnly && !nativoDiWidget) return false;
+    if (nativoDiWidget) return true;
     if (el.getAttribute('aria-haspopup') || el.getAttribute('role') === 'combobox') return true;
     if (/select|dropdown|combo|picker/i.test(el.className + '')) return true;
     const p = el.parentElement;
     return !!(p && p.querySelector('[role="option"], [role="listbox"], ul li, .dropdown-menu, .options'));
   }
 
+  /** Le caselle dei banner cookie non c'entrano con la registrazione. */
+  function inBannerCookie(el) {
+    for (let n = el, i = 0; n && i < 6; n = n.parentElement, i++) {
+      if (/cookie|consent|gdpr|cmp/.test(norm(`${n.className || ''} ${n.id || ''} ${n.getAttribute?.('name') || ''}`))) return true;
+    }
+    return /cookie/.test(norm(`${el.name || ''} ${el.id || ''}`));
+  }
+
   function isFillable(el) {
+    if (inBannerCookie(el)) return false;
     if (el.disabled) return false;
     if (el.readOnly && !isCustomSelectToggle(el)) return false;
     const tag = el.tagName;
@@ -235,9 +251,19 @@
     return el.checked === want;
   }
 
+  /**
+   * Interruttori sì/no del profilo. I profili salvati prima della 1.9.31 potevano contenere
+   * "false" per errore (il popup si salvava prima di aver letto i dati), quindi quei valori
+   * vengono ignorati: contano solo le scelte salvate dalle versioni nuove (flagsV >= 2).
+   */
+  function flagOn(profile, key) {
+    if (((profile || {}).flagsV || 0) < 2) return true;
+    return profile[key] !== false;
+  }
+
   async function fillConsents(profile) {
-    const accetta = profile.consensiObbligatori !== false;   // predefinito: sì
-    const marketing = profile.consensiMarketing !== false;   // predefinito: sì (newsletter lasciate attive)
+    const accetta = flagOn(profile, 'consensiObbligatori');   // predefinito: sì
+    const marketing = flagOn(profile, 'consensiMarketing');   // predefinito: sì (newsletter lasciate attive)
     if (!accetta && marketing) return 0;
     let n = 0;
     for (const el of collectCheckboxes()) {
@@ -700,9 +726,19 @@
     },
     {
       key: 'professione',
-      match: /\b(professione|occupazione|lavoro|impiego|attivita lavorativa|occupation|job|employment)\b/,
-      exclude: /\b(datore|azienda|societa|indirizzo)\b/,
-      value: (p) => p.professione
+      match: /\b(professione|occupazione|lavoro|impiego|attivita lavorativa|condizione professionale|occupation|job|employment|profession)\b/,
+      exclude: /\b(datore|azienda|societa|indirizzo|settore)\b/,
+      // Ogni sito ha il suo elenco: si prova la professione del profilo, poi i modi
+      // diversi di dire "lavoratore dipendente", poi "altro", e in ultimo la prima voce
+      value: (p) => {
+        const scelta = (p.professione || '').trim();
+        const sinonimi = [
+          'Lavoratore dipendente', 'Lavoratrice dipendente', 'Dipendente', 'Lavoro dipendente',
+          'Impiegato', 'Impiegata', 'Impiegato/a', 'Lavoratore subordinato', 'Dipendente privato',
+          'Occupato', 'Occupata', 'Employee', 'Lavoratore', 'Altro', 'Other', 'Altra'
+        ];
+        return [...(scelta ? [scelta] : []), ...sinonimi, '__FIRST_OPTION__'];
+      }
     },
     {
       key: 'pep',
@@ -906,21 +942,32 @@
     // Nomi classici dei campi di accesso (Spring Security, ASP.NET, ecc.)
     const idname = norm(`${el.name || ''} ${el.id || ''}`);
     if (/\bj (username|password)\b|\blogin\b|\bsignin\b|\blogon\b/.test(idname)) return true;
-    let node = el.closest('form');
-    if (!node) { node = el; for (let i = 0; i < 4 && node.parentElement; i++) node = node.parentElement; }
-    const txt = norm(node.innerText || node.textContent || '').slice(0, 500);
 
-    // Segnali di REGISTRAZIONE: bastano a escludere il dubbio (il link "hai già un account? login"
-    // sta proprio nei form di registrazione, quindi conta come segnale di registrazione)
-    const signup = /\b(registr|crea (un |il tuo )?(conto|account)|iscriviti|sign ?up|conferma password|ripeti password|ripeti email|dati di accesso|hai gia un account|scegli un nome utente|scegli uno username|domanda di sicurezza|domanda segreta|risposta segreta|codice fiscale|data di nascita)\b/.test(txt);
-    if (signup) return false;
+    // Il riquadro di accesso è piccolo: si sale fino al primo contenitore con almeno due campi,
+    // senza arrivare all'intera pagina (su una pagina di registrazione il box "ACCEDI" sta in alto).
+    let box = null, n = el.parentElement;
+    for (let i = 0; i < 8 && n && n !== document.body; i++, n = n.parentElement) {
+      const quanti = n.querySelectorAll('input:not([type=hidden]), select, textarea').length;
+      if (quanti >= 2) { box = n; break; }
+    }
+    box = box || el.closest('form') || el.parentElement || el;
 
-    // Un form di accesso ha pochi campi: utente + password (+ eventuale "ricordami")
-    const fields = Array.from(node.querySelectorAll('input, select, textarea'))
-      .filter((i) => !/^(hidden|checkbox|submit|button|image)$/i.test(i.type || '') && isVisible(i));
-    if (fields.length > 3) return false;
+    const campi = Array.from(box.querySelectorAll('input:not([type=hidden]), select, textarea'))
+      .filter((i) => !/^(checkbox|radio|submit|button|image|file)$/i.test(i.type || '') && isVisible(i));
+    const txt = norm((box.innerText || box.textContent || '').slice(0, 400));
+    const classi = norm(`${box.className || ''} ${box.id || ''}`);
+    const nPassword = campi.filter((i) => i.type === 'password').length;
 
-    return /\b(accedi|login|entra|sign in|recupera password|password dimenticata|hai dimenticato|recupera credenziali)\b/.test(txt);
+    // Segnali di REGISTRAZIONE dentro quel riquadro: doppia password, cognome, codice fiscale, nascita…
+    const campiSignup = campi.some((i) => /cognome|surname|fiscale|nascita|birth|conferma|ripeti|confirm/
+      .test(norm(`${i.name || ''} ${i.id || ''} ${i.placeholder || ''}`)));
+    const testoSignup = /\b(conferma password|ripeti password|conferma email|ripeti email|codice fiscale|data di nascita|domanda segreta|risposta segreta|scegli un nome utente)\b/.test(txt);
+    if (nPassword > 1 || campiSignup || testoSignup || campi.length > 4) return false;
+
+    // Segnali di ACCESSO: il testo del riquadro o le sue classi ("login-form", "cg-inputs-login"…)
+    const testoLogin = /\b(accedi|login|entra|sign in|recupera password|password dimenticata|hai dimenticato|recupera credenziali|ricordami|resta collegato)\b/.test(txt);
+    const classiLogin = /\blogin\b|\baccedi\b|\bsignin\b|\blogin form\b/.test(classi);
+    return (testoLogin || classiLogin) && nPassword >= 1;
   }
 
   function score(def, d) {
@@ -1514,7 +1561,10 @@
 
   /** Cerca l'opzione migliore fra i candidati (match esatto → prefisso/contenimento → opzione contenuta nel candidato). */
   function findOption(options, cands) {
-    if (cands.includes('__FIRST_OPTION__')) return options.find((o) => !isPlaceholderOption(o)) || null;
+    // "__FIRST_OPTION__" è l'ultima spiaggia: prima si provano davvero tutti i candidati
+    const ripiego = cands.includes('__FIRST_OPTION__');
+    cands = cands.filter((c) => c !== '__FIRST_OPTION__');
+    if (!cands.length) return ripiego ? (options.find((o) => !isPlaceholderOption(o)) || null) : null;
     let found = null;
     // 1) match esatto (loose) su value o text
     for (const c of cands) {
@@ -1541,6 +1591,7 @@
         if (found) break;
       }
     }
+    if (!found && ripiego) found = options.find((o) => !isPlaceholderOption(o)) || null;
     return found || null;
   }
 
@@ -1609,10 +1660,14 @@
     const cands = candidatesFor(def, value);
     const container = el.closest('.forms__input-select, .custom-select, .dropdown, .select-wrapper') || el.parentElement;
     const listOptions = () => Array.from(container.querySelectorAll('[role="option"], li, .option')).filter((o) => (o.textContent || '').trim());
-    // Apri SEMPRE la tendina come farebbe l'utente: focus + click sull'input (il componente entra in stato "aperto")
+    // Apri SEMPRE la tendina come farebbe l'utente: focus + click sull'input (il componente entra in stato "aperto").
+    // Se l'input è solo il "gemello" nascosto di un widget (Material UI), si clicca il controllo visibile.
+    const radice = el.closest('.MuiInputBase-root, .MuiSelect-root, .mat-mdc-select, .ant-select');
+    const visibile = (radice && radice.querySelector('.MuiSelect-select, .mat-mdc-select-trigger, [role="combobox"], [role="button"]')) || el;
     try { el.focus(); } catch (_) {}
     fire(el, 'focus'); fire(el, 'focusin');
-    realClick(el);
+    realClick(visibile);
+    if (visibile !== el) { await sleep(150); if (!findDropdownOptions(el).length) realClick(el); }
     await sleep(DROPDOWN_WAIT);
     let opts = listOptions();
     if (!opts.length) opts = findDropdownOptions(el);
@@ -2018,6 +2073,9 @@
     await enrichProvinces(profile); // provincia di rilascio/nascita/residenza dedotta dal comune
 
     window.__crManualFields = [];
+    try { await chiudiBannerCookie(); } catch (e) { segnala('banner cookie', e); }
+    try { await scegliMetodoClassico(); } catch (e) { segnala('scelta metodo', e); }
+    try { await avviaRegistrazione(); } catch (e) { segnala('apertura modulo', e); }
     REPORT.quando = new Date().toLocaleString('it-IT');
     REPORT.indirizzo = location.href.slice(0, 120);
     REPORT.compilati = []; REPORT.nonRiusciti = []; REPORT.nonRiconosciuti = []; REPORT.note = [];
@@ -2064,7 +2122,7 @@
     let filled = 0;
     const failed = new Set(); // campi NON riusciti al primo passaggio (es. select le cui opzioni arrivano dopo)
     for (const item of plan) {
-      if (await fillOne(item)) filled++; else failed.add(item.d.el);
+      if (await fillOne(item)) { filled++; window.__crRiempito = true; } else failed.add(item.d.el);
       await randomDelay();
     }
 
@@ -2096,6 +2154,7 @@
         attempts.set(item.d.el, (attempts.get(item.d.el) || 0) + 1);
         if (await fillOne(item)) {
           filled++; progressed = true; plan2.push(item); failed.delete(item.d.el);
+          window.__crRiempito = true;   // da qui in poi "Registrati" è l'invio finale, non l'ingresso
           const v = String(item.value === undefined ? '' : item.value);
           REPORT.compilati.push(`${item.def.key} = ${item.def.key.startsWith('password') ? '•'.repeat(8) : v.slice(0, 40)}`);
         }
@@ -2166,6 +2225,28 @@
     if (!res) return;
     const total = res.filled || 0;
     const extra = (res.docMsg || '') + (res.credsMsg || '');
+    // Stato della scheda: completata se non resta nessun campo obbligatorio da riempire
+    let statoScheda = '';
+    try {
+      const vuoti = campiObbligatoriVuoti();
+      if (!vuoti.length) {
+        statoScheda = ' · scheda completata ✔';
+        REPORT.note.push('scheda completata: nessun campo obbligatorio vuoto');
+      } else {
+        const nomi = vuoti.slice(0, 3).map((el) => (labelTextFor(el) || el.name || el.id || '?').slice(0, 24));
+        statoScheda = ` · mancano ${vuoti.length} campi`;
+        REPORT.note.push(`scheda incompleta: ${vuoti.length} campi obbligatori vuoti (${nomi.join(', ')})`);
+      }
+    } catch (e) { segnala('controllo scheda', e); }
+
+    try {
+      const avviso = norm(((document.body && document.body.innerText) || '').slice(0, 6000));
+      if (/\b(gia associato a un conto|conto gioco risulta gia|codice fiscale gia (registrato|presente|in uso)|utente gia registrato|account gia (esistente|registrato))\b/.test(avviso)) {
+        REPORT.note.push('il sito segnala che questi dati hanno già un conto');
+        statoScheda += ' · il sito dice che questi dati hanno già un conto';
+      }
+    } catch (_) {}
+
     const problemi = REPORT.nonRiusciti.length + REPORT.errori.length;
     const avviso = problemi ? ` · ⚠ ${problemi} da controllare` : '';
     // Nell'app Android il problema viene segnalato anche fuori dalla pagina, con un avviso di sistema
@@ -2178,8 +2259,11 @@
         if (CRBridge.log) CRBridge.log(testoReport());
       }
     } catch (_) {}
+    // La versione in coda serve a capire a colpo d'occhio se l'estensione è stata ricaricata
+    let ver = '';
+    try { ver = ' · v' + chrome.runtime.getManifest().version; } catch (_) {}
     toast(
-      (total ? `✔ Compilati ${total} campi${extra}` : 'Nessun campo riconosciuto in questa pagina') + avviso + ' · tocca per i dettagli',
+      (total ? `✔ Compilati ${total} campi${extra}` : 'Nessun campo riconosciuto in questa pagina') + statoScheda + avviso + ver + ' · tocca per i dettagli',
       !total
     );
   }
@@ -2189,6 +2273,29 @@
   /*  Le compila tutte e restituisce le coppie domanda/risposta, che      */
   /*  finiscono nella cronologia insieme a nickname e password.           */
   /* ------------------------------------------------------------------ */
+
+  /**
+   * Apre una tendina custom e sceglie la prima voce sensata (serve per le domande segrete:
+   * l'elenco cambia da sito a sito, quindi va bene qualunque domanda purché la risposta sia salvata).
+   * Restituisce il testo scelto, oppure stringa vuota se non è riuscita.
+   */
+  async function scegliPrimaVoce(el) {
+    try {
+      const radice = el.closest('.MuiInputBase-root, .MuiSelect-root, .mat-mdc-select, .ant-select');
+      const visibile = (radice && radice.querySelector('.MuiSelect-select, .mat-mdc-select-trigger, [role="combobox"], [role="button"]')) || el;
+      realClick(visibile);
+      await sleep(DROPDOWN_WAIT);
+      let opts = findDropdownOptions(el);
+      if (!opts.length) { realClick(el); await sleep(DROPDOWN_WAIT); opts = findDropdownOptions(el); }
+      const pick = opts.find((o) => norm(o.textContent).length > 3 && !/selezion|scegli|choose|select/.test(norm(o.textContent)));
+      if (!pick) { fire(el, 'keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27 }); return ''; }
+      const testo = (pick.textContent || '').trim();
+      pick.scrollIntoView?.({ block: 'nearest' });
+      realClick(pick);
+      await sleep(250);
+      return (String(el.value || '').trim() || testo).slice(0, 120);
+    } catch (e) { segnala('domanda segreta (tendina)', e); return ''; }
+  }
 
   async function fillDomandeSegrete(profile) {
     const risposta = String(profile.rispostaSegreta || '').trim();
@@ -2202,10 +2309,12 @@
     for (const d of campi) {
       if (!d || !d.el || !d.el.getRootNode) continue;
       const t = descr(d);
-      const haDomanda = /\b(domanda|question)\b/.test(t);
-      const haRisposta = /\b(risposta|answer)\b/.test(t);
-      if (haDomanda && !haRisposta) domande.push(d);
-      else if (haRisposta && !haDomanda) risposte.push(d);
+      // Alcuni siti (LeoVegas) etichettano male la tendina della domanda: conta anche name/id
+      const nomeId = norm(`${d.el.name || ''} ${d.el.id || ''}`).replace(/\s+/g, '');
+      const haDomanda = /\b(domanda|question)\b/.test(t) || /secretquestion|domandasegreta|questionid/.test(nomeId);
+      const haRisposta = (/\b(risposta|answer)\b/.test(t) || /secretanswer|rispostasegreta/.test(nomeId)) && !haDomanda;
+      if (haDomanda) domande.push(d);
+      else if (haRisposta) risposte.push(d);
     }
     if (!domande.length && !risposte.length) return { coppie: [], filled: 0 };
 
@@ -2221,6 +2330,16 @@
           }
           const sel = d.el.options[d.el.selectedIndex];
           testiDomande.push(sel ? sel.text.trim() : '');
+        } else if (isCustomSelectToggle(d.el) || !['INPUT', 'TEXTAREA'].includes(d.el.tagName)) {
+          // Tendina custom (Material UI e simili): apre il menu e prende la prima voce valida
+          const giaScelto = String(d.el.value || '').trim()
+            || (d.el.tagName !== 'INPUT' && !/selezion|scegli|choose|select/i.test(d.el.textContent || '') ? (d.el.textContent || '').trim() : '');
+          if (giaScelto) testiDomande.push(giaScelto.slice(0, 120));
+          else {
+            const scelta = await scegliPrimaVoce(d.el);
+            if (scelta) filled++;
+            testiDomande.push(scelta);
+          }
         } else {
           testiDomande.push((d.el.value || labelTextFor(d.el) || '').trim());
         }
@@ -2244,6 +2363,144 @@
   }
 
   /* ------------------------------------------------------------------ */
+  /*  Scelta del metodo di registrazione (SPID / CIE / classica)          */
+  /*  Con SPID o CIE i dati li manda l'identità digitale: a noi serve la  */
+  /*  registrazione classica, quella con l'inserimento manuale.           */
+  /* ------------------------------------------------------------------ */
+
+  const RX_CLASSICA = /\b(registrazione classica|registrazione tradizionale|registrazione manuale|inserimento manuale|compila(zione)? manuale|non hai spid|senza spid|prosegui senza spid|registrati senza spid|modulo di registrazione)\b/;
+  const RX_DIGITALE = /\b(spid|cie|carta d identita elettronica|identita digitale|entra con)\b/;
+
+  /* ------------------------------------------------------------------ */
+  /*  Banner dei cookie: spesso coprono il modulo e bloccano i clic.      */
+  /*  Si sceglie sempre l'opzione più rispettosa (solo i necessari);      */
+  /*  "Accetta tutti" solo se non c'è alternativa per andare avanti.      */
+  /* ------------------------------------------------------------------ */
+
+  const RX_BANNER = /\b(cookie|consenso|privacy|informativa|tracciamento|gdpr)\b/;
+  const RX_RIFIUTA = /\b(rifiuta|solo (i )?(cookie )?necessari|solo (i )?tecnici|solo essenziali|essenziali soltanto|continua senza accettare|reject( all)?|necessari soltanto|gestisci.*rifiuta)\b/;
+  const RX_ACCETTA = /\b(accetta|accetto|accept|consenti|ho capito|ok, ho capito|chiudi e accetta)\b/;
+
+  async function chiudiBannerCookie() {
+    if (window.__crCookie === location.host) return false;
+    const pulsanti = Array.from(document.querySelectorAll('button, a[role="button"], [role="button"], input[type="button"], a'))
+      .filter((el) => isVisible(el) && !el.disabled)
+      .map((el) => ({ el, t: norm(el.innerText || el.value || el.getAttribute('aria-label') || '') }))
+      .filter((x) => x.t && x.t.length < 60);
+    const inBanner = (el) => {
+      for (let n = el, i = 0; n && i < 6; n = n.parentElement, i++) {
+        const c = norm(`${n.className || ''} ${n.id || ''}`);
+        if (/cookie|consent|privacy|gdpr|cmp|banner/.test(c)) return true;
+        if (RX_BANNER.test(norm((n.innerText || '').slice(0, 300))) && (n.innerText || '').length > 60) return true;
+      }
+      return false;
+    };
+    const scelta = pulsanti.find((x) => RX_RIFIUTA.test(x.t) && inBanner(x.el))
+      || pulsanti.find((x) => RX_ACCETTA.test(x.t) && inBanner(x.el));
+    if (!scelta) return false;
+    window.__crCookie = location.host;
+    console.log('[Compila Registrazione] banner cookie:', scelta.t);
+    REPORT.note.push(`banner cookie chiuso con "${scelta.t}"`);
+    realClick(scelta.el);
+    await sleep(1200);
+    return true;
+  }
+
+  /**
+   * Pagine che prima di mostrare il modulo chiedono di premere "Registrati" / "Apri il tuo conto".
+   * Si clicca solo quando NON c'è niente da compilare: senza campi non si può inviare nulla.
+   */
+  const RX_AVVIO = /\b(registrati|registrati ora|apri (il tuo |un )?conto( gioco)?|crea (il tuo |un )?(conto|account)|inizia (ora|la registrazione)|registrazione online|iscriviti( ora)?|vai alla registrazione)\b/;
+
+  async function avviaRegistrazione() {
+    // Solo all'inizio: se in questa pagina abbiamo già compilato qualcosa, un pulsante
+    // "Registrati" non è più l'ingresso al modulo ma l'invio finale, e non si tocca.
+    if (window.__crRiempito) return false;
+    if (collectFields().some((el) => isFillable(el))) return false;   // c'è già un modulo: non toccare nulla
+    // Nessun campo di nessun tipo visibile: è una pagina di presentazione, non un passo del modulo
+    const controlli = Array.from(document.querySelectorAll('input:not([type=hidden]), select, textarea'))
+      .filter((el) => isVisible(el) && !/^(submit|button|image)$/i.test(el.type || ''));
+    if (controlli.length) return false;
+    if (window.__crAvviato === location.href) return false;
+    const voci = [];
+    for (const el of document.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]')) {
+      if (!isVisible(el) || el.disabled) continue;
+      const t = norm(el.innerText || el.value || el.getAttribute('aria-label') || '');
+      if (!t || t.length > 40 || !RX_AVVIO.test(t)) continue;
+      if (/accedi|login|punto vendita|ricevuta|spid|cie|app|scarica/.test(t)) continue;
+      voci.push(el);
+    }
+    if (!voci.length) return false;
+    window.__crAvviato = location.href;
+    console.log('[Compila Registrazione] apro il modulo:', norm(voci[0].innerText || voci[0].value || ''));
+    realClick(voci[0]);
+    await sleep(2000);
+    return true;
+  }
+
+  /** Se la pagina chiede come registrarsi, sceglie la via classica. Vero se ha cliccato. */
+  async function scegliMetodoClassico() {
+    const testo = norm(((document.body && document.body.innerText) || '').slice(0, 4000));
+
+    // Caso a parte: "Preferisci inserire tu i dati richiesti? Continua qui" (Snai, Sisal),
+    // cioè l'alternativa alla registrazione fotografando il documento.
+    if (/preferisci inserire tu i dati|inserire tu i dati richiesti|inserisci (tu )?i dati (a mano|manualmente)/.test(testo)) {
+      const frase = Array.from(document.querySelectorAll('p, div, span, li'))
+        .filter((e) => isVisible(e) && /preferisci inserire tu i dati|inserire tu i dati richiesti/.test(norm(e.innerText || '')) && (e.innerText || '').length < 220)
+        .pop();
+      if (frase) {
+        const link = Array.from(frase.querySelectorAll('a, button, [role="button"]')).find((b) => isVisible(b))
+          || Array.from(frase.parentElement ? frase.parentElement.querySelectorAll('a, button, [role="button"]') : [])
+            .find((b) => isVisible(b) && /\b(continua qui|qui|continua|inserisci|prosegui)\b/.test(norm(b.innerText || '')));
+        if (link) {
+          console.log('[Compila Registrazione] scelgo l\'inserimento manuale dei dati');
+          REPORT.note.push('scelto l\'inserimento manuale dei dati (invece della foto del documento)');
+          realClick(link);
+          await sleep(1800);
+          return true;
+        }
+      }
+    }
+
+    if (!RX_DIGITALE.test(testo) || !RX_CLASSICA.test(testo)) return false;
+
+    // Prima scelta: chi dice davvero "registrazione classica/manuale" e NON descrive lo SPID.
+    // Seconda scelta: i link del tipo "non hai SPID?".
+    const RX_SOLO_DIGITALE = /\b(sistema pubblico|identita digitale|entra con spid|accedi con spid|con cie|carta d identita elettronica)\b/;
+    const preferiti = [], ripieghi = [];
+    for (const el of document.querySelectorAll('div, a, button, li, section, article, [role="button"]')) {
+      if (!isVisible(el) || el.closest('#cr-autofill-panel')) continue;
+      const t = norm(el.innerText || '');
+      if (!t || t.length > 260 || !RX_CLASSICA.test(t)) continue;
+      if (RX_SOLO_DIGITALE.test(t)) continue;                       // è la scheda dello SPID
+      if (/\b(registrazione classica|registrazione tradizionale|registrazione manuale|inserimento manuale|compila manuale|compilazione manuale)\b/.test(t)) preferiti.push(el);
+      else ripieghi.push(el);
+    }
+    const lista = (preferiti.length ? preferiti : ripieghi)
+      .sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);   // il più specifico
+    if (!lista.length) return false;
+
+    // Dal testo si risale alla scheda/pulsante che riceve davvero il clic
+    const classi = /card|box|scheda|btn|button|signup|start|classic|metodo|method|option/;
+    let scelto = lista[0];
+    for (let n = scelto, i = 0; n && i < 4; n = n.parentElement, i++) {
+      if (n.tagName === 'A' || n.tagName === 'BUTTON' || n.getAttribute('role') === 'button'
+          || classi.test(norm(`${n.className || ''} ${n.id || ''}`))) { scelto = n; break; }
+    }
+    // Se la scheda contiene un suo pulsante ("Registrati", "Prosegui"...), il clic va su quello:
+    // è il caso di Eurobet, dove le due schede hanno un pulsante identico ciascuna.
+    const dentro = Array.from(scelto.querySelectorAll('button, a, [role="button"]'))
+      .filter((b) => isVisible(b) && !b.disabled)
+      .find((b) => /\b(registrati|prosegui|continua|scegli|inizia|avanti|seleziona)\b/.test(norm(b.innerText || b.value || '')));
+    if (dentro) scelto = dentro;
+    console.log('[Compila Registrazione] scelgo la registrazione classica:', norm(scelto.innerText || '').slice(0, 60));
+    REPORT.note.push('scelta la registrazione classica (il sito proponeva anche SPID/CIE)');
+    realClick(scelto);
+    await sleep(1500);
+    return true;
+  }
+
+  /* ------------------------------------------------------------------ */
   /*  Avanzamento automatico fra gli step del wizard                      */
   /*  Preme "Avanti"/"Continua" finché lo step è completo; si ferma a     */
   /*  captcha, OTP, scelta del bonus, campi mancanti, e MAI sull'invio.   */
@@ -2254,17 +2511,29 @@
   const RX_BONUS = /\b(bonus di benvenuto|scegli il (tuo )?bonus|seleziona (il |un )?bonus|welcome bonus|offerta di benvenuto|senza bonus|nessun bonus)\b/;
   const RX_OTP = /\b(codice otp|codice sms|codice di verifica|codice ricevuto|inserisci il codice|verifica il (tuo )?numero|conferma il (tuo )?numero|codice a (4|5|6) cifre)\b/;
 
+  /** I campi obbligatori ancora vuoti o segnalati in errore nella scheda aperta. */
+  function campiObbligatoriVuoti() {
+    return Array.from(document.querySelectorAll('input[required], select[required], textarea[required], [aria-required="true"], [aria-invalid="true"]'))
+      .filter((el) => isVisible(el) && !el.disabled && !['hidden', 'checkbox', 'radio', 'file', 'submit', 'button'].includes(el.type))
+      .filter((el) => !String(el.value || '').trim() || el.getAttribute('aria-invalid') === 'true');
+  }
+
   /** Motivo per cui NON si può proseguire da soli, oppure stringa vuota. */
   function bloccoAvanzamento() {
     const txt = norm(((document.body && document.body.innerText) || '').slice(0, 8000));
     if (document.querySelector('iframe[src*="recaptcha" i], iframe[src*="hcaptcha" i], iframe[src*="turnstile" i], .g-recaptcha, .h-captcha'))
       return "c'è un captcha da risolvere";
+    // Il sito dice che quell'identità ha già un conto: inutile insistere
+    if (/\b(codice fiscale (e |gia )?(gia )?(associato|registrato|presente|in uso)|gia associato a un conto|conto gioco risulta gia|utente gia registrato|account gia (esistente|registrato)|email gia (registrata|associata|in uso))\b/.test(txt))
+      return 'il sito dice che questi dati hanno già un conto';
     if (RX_OTP.test(txt)) return 'serve il codice di verifica (OTP)';
+    const verifica = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"]'))
+      .filter((el) => isVisible(el) && !el.disabled)
+      .find((el) => /\b(verifica|invia (il )?codice|richiedi (il )?codice|conferma (il )?numero|verify)\b/.test(norm(el.innerText || el.value || '')));
+    if (verifica) return 'serve la verifica del numero di telefono (il sito manda un SMS)';
     if (RX_BONUS.test(txt)) return "c'è da scegliere il bonus di benvenuto";
     if (window.__crManualFields && window.__crManualFields.length) return 'alcune voci vanno scelte a mano';
-    const vuoti = Array.from(document.querySelectorAll('input[required], select[required], textarea[required], [aria-required="true"], [aria-invalid="true"]'))
-      .filter((el) => isVisible(el) && !el.disabled && !['hidden', 'checkbox', 'radio', 'file', 'submit', 'button'].includes(el.type))
-      .filter((el) => !String(el.value || '').trim() || el.getAttribute('aria-invalid') === 'true');
+    const vuoti = campiObbligatoriVuoti();
     if (vuoti.length) {
       const nomi = vuoti.slice(0, 3).map((el) => (labelTextFor(el) || el.name || el.id || '?').slice(0, 24));
       return `${vuoti.length} campi da completare (${nomi.join(', ')})`;
@@ -2299,21 +2568,31 @@
     let auto = true;
     try {
       const res = await chrome.storage.local.get(STORAGE_KEY);
-      auto = (res[STORAGE_KEY] || {}).avanzamentoAuto !== false;
+      auto = flagOn(res[STORAGE_KEY] || {}, 'avanzamentoAuto');
     } catch (_) {}
     return (auto && window.top === window) ? runWizard() : run();
   }
 
   async function runWizard(maxPassi = 8) {
-    let filled = 0, passi = 0, motivo = '', ultimo = {};
+    let filled = 0, passi = 0, motivo = '', ultimo = {}, schedeOk = 0;
     for (let i = 0; i <= maxPassi; i++) {
+      // Banner dei cookie: va tolto di mezzo, altrimenti copre il modulo
+      try { if (await chiudiBannerCookie()) await sleep(600); } catch (e) { segnala('banner cookie', e); }
+      // Schermata "come vuoi registrarti?": prende la via classica e poi compila
+      try { if (await scegliMetodoClassico()) await sleep(800); } catch (e) { segnala('scelta metodo', e); }
+      // Pagina di presentazione senza campi: apre il modulo vero
+      try { if (await avviaRegistrazione()) await sleep(1200); } catch (e) { segnala('apertura modulo', e); }
       const res = await run();
       ultimo = res || {};
       filled += res.filled || 0;
+      if (!campiObbligatoriVuoti().length) schedeOk++;
       if (i === maxPassi) { motivo = 'raggiunto il limite di step'; break; }
       motivo = bloccoAvanzamento();
       if (motivo) break;
-      const btn = trovaAvanti();
+      // Alcuni siti (Planetwin365, Goldbet) validano il codice fiscale lato server e
+      // sbloccano "Avanti" solo dopo la risposta: conviene riprovare qualche volta.
+      let btn = trovaAvanti();
+      for (let k = 0; !btn && k < 4; k++) { await sleep(1500); btn = trovaAvanti(); }
       if (!btn) { motivo = "non c'è un \"Avanti\" da premere: siamo all'ultimo passo"; break; }
       const prima = firmaStep();
       console.log('[Compila Registrazione] avanti →', norm(btn.innerText || btn.value || ''));
@@ -2327,7 +2606,7 @@
       if (!cambiato) { motivo = 'la pagina non è cambiata dopo "Avanti"'; break; }
       await sleep(600);
     }
-    const nota = passi ? ` · ${passi} step avanzati` : '';
+    const nota = (passi ? ` · ${passi} step avanzati` : '') + (schedeOk ? ` · ${schedeOk} schede completate ✔` : '');
     return {
       ...ultimo, filled, passi, motivo, wizard: true,
       docMsg: (ultimo.docMsg || '') + nota + (motivo ? ` · fermato: ${motivo}` : '')
