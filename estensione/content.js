@@ -1925,25 +1925,25 @@
    * Alcuni siti caricano la lista figlia solo quando il valore del padre cambia per davvero.
    */
   async function scuotiSelectPrecedente(el, pieni) {
-    for (let i = pieni.length - 1; i >= 0; i--) {
-      const p = pieni[i];
-      if (!p || !p.isConnected || p === el || !p.value || p.__crScosso) continue;
-      // deve trovarsi PRIMA del campo da sbloccare
-      if (!(p.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
-      const buono = p.value;
-      const altro = Array.from(p.options).find((o) => !isPlaceholderOption(o) && o.value !== buono);
-      if (!altro) continue;
-      p.__crScosso = true;
-      const setter = nativeSetter(p);
-      const metti = (v) => { if (setter) setter.call(p, v); else p.value = v; fire(p, 'input'); fire(p, 'change'); };
-      metti(altro.value);
-      await sleep(600);
-      metti(buono);
-      await sleep(1500);
-      console.log('[Compila Registrazione] scossa su', p.name || p.id, '→ lista dipendente ricaricata?');
-      return true;
-    }
-    return false;
+    // Si sceglie il select PIÙ VICINO fra quelli che stanno prima (la provincia, non la nazione:
+    // scuotere la nazione azzererebbe anche la provincia)
+    const prima = pieni.filter((p) => p && p.isConnected && p !== el && p.value && !p.__crScosso
+      && (p.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
+    prima.sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1);
+    const p = prima[prima.length - 1];
+    if (!p) return false;
+    const buono = p.value;
+    const altro = Array.from(p.options).find((o) => !isPlaceholderOption(o) && o.value !== buono);
+    if (!altro) return false;
+    p.__crScosso = true;
+    const setter = nativeSetter(p);
+    const metti = (v) => { if (setter) setter.call(p, v); else p.value = v; fire(p, 'input'); fire(p, 'change'); };
+    metti(altro.value);
+    await sleep(600);
+    metti(buono);
+    await sleep(1500);
+    console.log('[Compila Registrazione] scossa su', p.name || p.id, '→ lista dipendente ricaricata?');
+    return true;
   }
 
   async function fillOne({ d, def, value }) {
@@ -2153,6 +2153,7 @@
     let filled = 0;
     const failed = new Set(); // campi NON riusciti al primo passaggio (es. select le cui opzioni arrivano dopo)
     const selectPieni = [];   // select riempiti da noi: servono per "scuotere" le liste dipendenti
+    let scosse = 0;           // al massimo due per compilazione, per non allungare i tempi
     for (const item of plan) {
       if (await fillOne(item)) {
         filled++; window.__crRiempito = true;
@@ -2172,7 +2173,9 @@
     const attempts = new Map(); // elemento → tentativi fatti
     plan.forEach((p) => attempts.set(p.d.el, 1));
     let plan2 = [];
+    const scadenzaRitocchi = Date.now() + 25000; // i ritocchi non devono allungare troppo la compilazione
     for (let round = 0; round < 7; round++) {
+      if (Date.now() > scadenzaRitocchi) break;
       await sleep(500 * (round + 1)); // attese crescenti: alcune liste (comune di nascita) arrivano dopo secondi
       const candidates = planFill(collectFields(), profile).filter((p) => {
         const n = attempts.get(p.d.el) || 0;
@@ -2193,7 +2196,7 @@
             // Tombola: la lista dei comuni arriva solo quando il valore della provincia CAMBIA
             // davvero. Se la scelta era già stata fatta prima che il sito agganciasse i suoi
             // gestori, una "scossa" (altra voce e poi di nuovo quella giusta) la fa arrivare.
-            try { if (await scuotiSelectPrecedente(item.d.el, selectPieni)) inAttesa = true; }
+            try { if (scosse < 2 && await scuotiSelectPrecedente(item.d.el, selectPieni)) scosse++; }
             catch (e) { segnala('scossa select dipendente', e); }
             continue;
           }
