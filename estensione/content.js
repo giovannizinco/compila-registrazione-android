@@ -2000,6 +2000,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
+  const VERSIONE_MOTORE = '1.9.38'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
@@ -2193,12 +2194,7 @@
           // un tentativo: si riprova al giro dopo, quando la provincia sarà stata scelta
           if (!Array.from(item.d.el.options).filter((o) => !isPlaceholderOption(o)).length) {
             inAttesa = true;
-            // Tombola: la lista dei comuni arriva solo quando il valore della provincia CAMBIA
-            // davvero. Se la scelta era già stata fatta prima che il sito agganciasse i suoi
-            // gestori, una "scossa" (altra voce e poi di nuovo quella giusta) la fa arrivare.
-            try { if (scosse < 2 && await scuotiSelectPrecedente(item.d.el, selectPieni)) scosse++; }
-            catch (e) { segnala('scossa select dipendente', e); }
-            continue;
+            continue; // la lista arriverà: le cascate bloccate si riparano in fondo, a padri compilati
           }
         }
         attempts.set(item.d.el, (attempts.get(item.d.el) || 0) + 1);
@@ -2213,6 +2209,30 @@
       }
       if (!progressed && !inAttesa && round >= 1) break; // niente di nuovo per due giri (e nessuna lista in arrivo): stop
     }
+
+    // Cascate bloccate (Tombola: i comuni arrivano solo se il valore della provincia CAMBIA
+    // davvero). Qui i select "padre" sono tutti compilati: si scuote quello più vicino e,
+    // appena la lista arriva, si completa il campo.
+    try {
+      for (let giro = 0; giro < 2 && scosse < 2; giro++) {
+        const vuoti = planFill(collectFields(), profile).filter((p) => p.d.el.tagName === 'SELECT'
+          && !p.d.el.value
+          && !Array.from(p.d.el.options).filter((o) => !isPlaceholderOption(o)).length);
+        if (!vuoti.length) break;
+        let mosso = false;
+        for (const item of vuoti) {
+          if (!(await scuotiSelectPrecedente(item.d.el, selectPieni))) continue;
+          scosse++; mosso = true;
+          for (let w = 0; w < 8 && !Array.from(item.d.el.options).filter((o) => !isPlaceholderOption(o)).length; w++) await sleep(400);
+          if (await fillOne(item)) {
+            filled++; failed.delete(item.d.el);
+            selectPieni.push(item.d.el);
+            REPORT.compilati.push(`${item.def.key} = ${String(item.value === undefined ? '' : item.value).slice(0, 40)}`);
+          }
+        }
+        if (!mosso) break;
+      }
+    } catch (e) { segnala('riparazione cascate', e); }
 
     // L'elenco dei campi non riusciti si scrive alla fine: domande segrete, consensi e
     // caricamento documento arrivano dopo e possono aver sistemato il campo nel frattempo.
@@ -2320,9 +2340,14 @@
         if (CRBridge.log) CRBridge.log(testoReport());
       }
     } catch (_) {}
-    // La versione in coda serve a capire a colpo d'occhio se l'estensione è stata ricaricata
-    let ver = '';
-    try { ver = ' · v' + chrome.runtime.getManifest().version; } catch (_) {}
+    // La versione in coda serve a capire a colpo d'occhio quale motore sta girando.
+    // Chrome rilegge content.js a ogni caricamento di pagina, ma il manifest resta quello
+    // dell'ultimo ↻: se i due numeri non coincidono, l'estensione va ricaricata.
+    let ver = ' · v' + VERSIONE_MOTORE;
+    try {
+      const m = chrome.runtime.getManifest().version;
+      if (m !== VERSIONE_MOTORE) ver += ` (manifest ${m}: premi ↻ sull'estensione)`;
+    } catch (_) {}
     toast(
       (total ? `✔ Compilati ${total} campi${extra}` : 'Nessun campo riconosciuto in questa pagina') + statoScheda + avviso + ver + ' · tocca per i dettagli',
       !total
