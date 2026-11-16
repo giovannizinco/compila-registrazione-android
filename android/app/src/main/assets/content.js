@@ -281,7 +281,34 @@
       if (!obbligatoria && !RX_CONSENSO.test(txt)) continue;
       if (setCheckbox(el, true)) { n++; await sleep(80); }
     }
+    // Alcuni siti (Tombola) chiedono i consensi con una coppia di radio Sì/No invece della casella
+    n += await consensiASiNo(accetta, marketing);
     if (n) console.log(`[Compila Registrazione] consensi sistemati: ${n}`);
+    return n;
+  }
+
+  /** Gruppi di radio "Sì / No" usati come consenso: sceglie Sì (o No per il marketing se spento). */
+  async function consensiASiNo(accetta, marketing) {
+    let n = 0;
+    const gruppi = new Map();
+    for (const r of document.querySelectorAll('input[type="radio"]')) {
+      if (r.disabled || !r.name) continue;
+      if (!isVisible(r) && !isVisible(r.closest('label') || r)) continue;
+      (gruppi.get(r.name) || gruppi.set(r.name, []).get(r.name)).push(r);
+    }
+    for (const [, radios] of gruppi) {
+      if (radios.length !== 2 || radios.some((r) => r.checked)) continue;
+      const etichette = radios.map((r) => norm(labelTextFor(r) || r.value || ''));
+      const indiceSi = etichette.findIndex((t) => /^(si|s|yes|y|accetto|acconsento)$/.test(t));
+      const indiceNo = etichette.findIndex((t) => /^(no|n|non accetto|non acconsento)$/.test(t));
+      if (indiceSi < 0 || indiceNo < 0) continue;
+      const contesto = norm((radios[0].closest('fieldset, .form-group, li, div')?.textContent || '').slice(0, 400));
+      const commerciale = RX_MARKETING.test(contesto);
+      if (!commerciale && !RX_CONSENSO.test(contesto)) continue;
+      if (!accetta && !commerciale) continue;
+      const scelto = commerciale ? (marketing ? radios[indiceSi] : radios[indiceNo]) : radios[indiceSi];
+      if (setCheckbox(scelto, true)) { n++; await sleep(80); }
+    }
     return n;
   }
 
@@ -956,9 +983,11 @@
 
   /** Vero se il campo sta in un riquadro di ACCESSO (non di registrazione). */
   function isLoginContext(el) {
-    // Nomi classici dei campi di accesso (Spring Security, ASP.NET, ecc.)
+    // Nomi classici dei campi di accesso (Spring Security, ASP.NET, ecc.). Da soli non bastano:
+    // Tombola chiama "LoginDetails.Username/Password" i campi con cui si CREA il conto.
     const idname = norm(`${el.name || ''} ${el.id || ''}`);
-    if (/\bj (username|password)\b|\blogin\b|\bsignin\b|\blogon\b/.test(idname)) return true;
+    const nomeDaLogin = /\bj (username|password)\b|\blogin\b|\bsignin\b|\blogon\b/.test(idname);
+    if (/\bnew password\b/.test(norm(el.getAttribute('autocomplete') || ''))) return false;
 
     // Il riquadro di accesso è piccolo: si sale fino al primo contenitore con almeno due campi,
     // senza arrivare all'intera pagina (su una pagina di registrazione il box "ACCEDI" sta in alto).
@@ -977,14 +1006,16 @@
 
     // Segnali di REGISTRAZIONE dentro quel riquadro: doppia password, cognome, codice fiscale, nascita…
     const campiSignup = campi.some((i) => /cognome|surname|fiscale|nascita|birth|conferma|ripeti|confirm/
-      .test(norm(`${i.name || ''} ${i.id || ''} ${i.placeholder || ''}`)));
+      .test(norm(`${i.name || ''} ${i.id || ''} ${i.placeholder || ''}`)))
+      // autocomplete="new-password" vuol dire "stai creando un conto", non "stai accedendo"
+      || campi.some((i) => /\bnew password\b/.test(norm(i.getAttribute('autocomplete') || '')));
     const testoSignup = /\b(conferma password|ripeti password|conferma email|ripeti email|codice fiscale|data di nascita|domanda segreta|risposta segreta|scegli un nome utente)\b/.test(txt);
     if (nPassword > 1 || campiSignup || testoSignup || campi.length > 4) return false;
 
     // Segnali di ACCESSO: il testo del riquadro o le sue classi ("login-form", "cg-inputs-login"…)
     const testoLogin = /\b(accedi|login|entra|sign in|recupera password|password dimenticata|hai dimenticato|recupera credenziali|ricordami|resta collegato)\b/.test(txt);
     const classiLogin = /\blogin\b|\baccedi\b|\bsignin\b|\blogin form\b/.test(classi);
-    return (testoLogin || classiLogin) && nPassword >= 1;
+    return (testoLogin || classiLogin || nomeDaLogin) && nPassword >= 1;
   }
 
   function score(def, d) {
@@ -2067,7 +2098,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.46'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.48'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
