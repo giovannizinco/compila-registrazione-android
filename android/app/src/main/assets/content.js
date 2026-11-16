@@ -302,7 +302,10 @@
       const indiceSi = etichette.findIndex((t) => /^(si|s|yes|y|accetto|acconsento)$/.test(t));
       const indiceNo = etichette.findIndex((t) => /^(no|n|non accetto|non acconsento)$/.test(t));
       if (indiceSi < 0 || indiceNo < 0) continue;
-      const contesto = norm((radios[0].closest('fieldset, .form-group, li, div')?.textContent || '').slice(0, 400));
+      // Il contenitore più vicino spesso contiene solo "Sì No": si sale finché il testo dice qualcosa
+      let cont = radios[0].closest('fieldset, .form-group, li, div') || radios[0].parentElement;
+      for (let i = 0; i < 4 && cont && (cont.textContent || '').trim().length < 25; i++) cont = cont.parentElement;
+      const contesto = norm(((cont && cont.textContent) || '').slice(0, 400));
       const commerciale = RX_MARKETING.test(contesto);
       if (!commerciale && !RX_CONSENSO.test(contesto)) continue;
       if (!accetta && !commerciale) continue;
@@ -2098,7 +2101,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.48'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.49'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
@@ -2763,10 +2766,26 @@
   const RX_OTP = /\b(codice otp|codice sms|codice di verifica|codice ricevuto|inserisci il codice|verifica il (tuo )?numero|conferma il (tuo )?numero|codice a (4|5|6) cifre)\b/;
 
   /** I campi obbligatori ancora vuoti o segnalati in errore nella scheda aperta. */
+  /** Messaggio d'errore effettivamente mostrato per un campo (stringa vuota se non c'è). */
+  function testoErrore(el) {
+    try {
+      const ids = (el.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
+      for (const id of ids) {
+        const n = el.ownerDocument.getElementById(id);
+        if (n && isVisible(n) && (n.textContent || '').trim()) return (n.textContent || '').trim();
+      }
+      const box = el.closest('.form-group, .fh-text-input, .field, .input-wrapper') || el.parentElement;
+      const err = box && box.querySelector('[class*="error" i], [class*="invalid" i], .help-block, [role="alert"]');
+      return err && isVisible(err) ? (err.textContent || '').trim() : '';
+    } catch (_) { return ''; }
+  }
+
   function campiObbligatoriVuoti() {
     return Array.from(document.querySelectorAll('input[required], select[required], textarea[required], [aria-required="true"], [aria-invalid="true"]'))
       .filter((el) => isVisible(el) && !el.disabled && !['hidden', 'checkbox', 'radio', 'file', 'submit', 'button'].includes(el.type))
-      .filter((el) => !String(el.value || '').trim() || el.getAttribute('aria-invalid') === 'true');
+      // aria-invalid conta solo se c'è davvero un messaggio d'errore visibile: molti componenti
+      // (Tombola) lo lasciano a "true" anche quando il campo è a posto
+      .filter((el) => !String(el.value || '').trim() || (el.getAttribute('aria-invalid') === 'true' && testoErrore(el)));
   }
 
   /** Motivo per cui NON si può proseguire da soli, oppure stringa vuota. */
