@@ -941,7 +941,9 @@
   }
 
   function provinceValueFor(sigla, estesa, d) {
-    if (d.type === 'select' || d.el.getAttribute('role') === 'combobox' || d.el.__crWidgetSelect) return [sigla, estesa];
+    // Nelle tendine si prova prima il nome esteso: è quello che l'utente vede ("Vicenza"),
+    // mentre la sigla resta come alternativa per i menu che elencano "VI"
+    if (d.type === 'select' || d.el.getAttribute('role') === 'combobox' || d.el.__crWidgetSelect) return [estesa, sigla].filter(Boolean);
     const hint = d.attrs + ' ' + d.label;
     if (d.maxLength === 2 || /\bsigla\b|\babbr\b|\bcode\b|\bpr\b|\(2\)|due lettere/.test(hint)) return sigla;
     if (/estes|complet|nome|name|full/.test(hint)) return estesa;
@@ -1621,8 +1623,12 @@
       for (const c of cands) {
         const nc = norm(c);
         if (nc.length < 2) continue;
+        // Una sigla corta ("VI") va presa solo in forme esplicite: "Vicenza (VI)", "VI - Vicenza".
+        // Altrimenti il prefisso pescherebbe "Vibo Valentia", che viene prima in ordine alfabetico.
+        const corta = nc.length <= 3;
         found = options.find((o) => {
           const t = norm(o.textContent), v = norm(o.value);
+          if (corta) return v === nc || t.includes(`(${nc})`) || t.includes(` ${nc} `) || t.endsWith(` ${nc}`) || t.startsWith(`${nc} `);
           return t.startsWith(nc) || t.includes(` ${nc} `) || t.includes(`(${nc})`) || t.endsWith(` ${nc}`) || v.startsWith(nc);
         });
         if (found) break;
@@ -1794,11 +1800,18 @@
       for (const c of cands) {
         const nc = norm(c);
         if (!nc) continue;
-        const matchers = [
+        // Con una sigla corta ("VI") niente prefisso/contenimento: pescherebbe "Vibo Valentia"
+        const corta = nc.length <= 3;
+        const matchers = corta ? [
           (n) => looseEquals(n.textContent, c),
           (n) => norm(n.textContent).startsWith(nc + ' ') || norm(n.textContent).startsWith(nc + '('),
           (n) => norm(n.textContent).includes('(' + nc + ')'),
-          (n) => norm(n.textContent).endsWith(' ' + nc),   // "Ancona - AN"
+          (n) => norm(n.textContent).endsWith(' ' + nc)    // "Ancona - AN"
+        ] : [
+          (n) => looseEquals(n.textContent, c),
+          (n) => norm(n.textContent).startsWith(nc + ' ') || norm(n.textContent).startsWith(nc + '('),
+          (n) => norm(n.textContent).includes('(' + nc + ')'),
+          (n) => norm(n.textContent).endsWith(' ' + nc),
           (n) => norm(n.textContent).startsWith(nc),
           (n) => norm(n.textContent).includes(nc)
         ];
@@ -2054,7 +2067,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.45'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.46'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
