@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Compila Registrazione",
   "description": "Compila automaticamente i form di registrazione (anagrafica, nascita, residenza, contatti) con i tuoi dati. Uso personale.",
-  "version": "1.9.67",
+  "version": "1.9.68",
   "permissions": [
     "storage",
     "unlimitedStorage",
