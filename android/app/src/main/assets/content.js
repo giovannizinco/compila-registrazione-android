@@ -420,6 +420,20 @@
     return parts.join(' ');
   }
 
+  /**
+   * Ultima risorsa per i campi senza etichetta né nomi parlanti (Casinò Venezia:
+   * name="ctxFormRegistrazioneFast$txtFastFieldBox"): si prende il testo del riquadro che lo
+   * contiene, ma solo se è corto — altrimenti si rischia di attribuirgli mezza pagina.
+   */
+  function testoDelRiquadro(el) {
+    let n = el.parentElement;
+    for (let i = 0; i < 3 && n; i++, n = n.parentElement) {
+      const t = norm(n.textContent || '');
+      if (t.length >= 3 && t.length <= 200) return t;
+    }
+    return '';
+  }
+
   function describe(el) {
     const attrs = ['id', 'name', 'autocomplete', 'aria-label', 'placeholder', 'data-testid', 'data-test',
       'data-cy', 'data-field', 'data-name', 'title', 'formcontrolname', 'ng-reflect-name', 'v-model', 'data-bind'];
@@ -428,7 +442,7 @@
       el,
       attrs: norm(attrText),
       autocomplete: String(el.getAttribute('autocomplete') || '').toLowerCase().trim(), // token grezzi: 'given-name' resta intero
-      label: norm(labelTextFor(el) + (el.__crWidgetSelect ? ' ' + (el.textContent || '') : '')),
+      label: norm(labelTextFor(el) + (el.__crWidgetSelect ? ' ' + (el.textContent || '') : '')) || testoDelRiquadro(el),
       section: norm(sectionContextFor(el)),
       type: el.tagName === 'INPUT' ? (el.type || 'text').toLowerCase() : el.tagName.toLowerCase(),
       maxLength: el.maxLength > 0 ? el.maxLength : null
@@ -1575,7 +1589,12 @@
     el.dispatchEvent(new MouseEvent('mousedown', base));
     try { el.dispatchEvent(new PE('pointerup', { ...ptr, buttons: 0 })); } catch (_) {}
     el.dispatchEvent(new MouseEvent('mouseup', { ...base, buttons: 0 }));
-    el.dispatchEvent(new MouseEvent('click', { ...base, buttons: 0 }));
+    const annullato = !el.dispatchEvent(new MouseEvent('click', { ...base, buttons: 0 }));
+    // Un click "finto" non fa partire i link: con href="javascript:…" o "#" serve il metodo
+    // click() dell'elemento, che esegue davvero l'azione (BetFlag usa __doPostBack così).
+    if (!annullato && el.tagName === 'A' && /^(javascript:|#)/i.test(el.getAttribute('href') || '')) {
+      try { el.click(); } catch (_) {}
+    }
   }
 
   /** Sequenza completa di eventi che simula la digitazione utente. */
@@ -2109,7 +2128,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.53'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.56'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
@@ -2214,12 +2233,13 @@
     await enrichProvinces(profile); // provincia di rilascio/nascita/residenza dedotta dal comune
 
     window.__crManualFields = [];
-    try { await chiudiBannerCookie(); } catch (e) { segnala('banner cookie', e); }
-    try { await scegliMetodoClassico(); } catch (e) { segnala('scelta metodo', e); }
-    try { await avviaRegistrazione(); } catch (e) { segnala('apertura modulo', e); }
+    // Il report si azzera PRIMA delle mosse preliminari, altrimenti le loro note andrebbero perse
     REPORT.quando = new Date().toLocaleString('it-IT');
     REPORT.indirizzo = location.href.slice(0, 120);
     REPORT.compilati = []; REPORT.nonRiusciti = []; REPORT.nonRiconosciuti = []; REPORT.note = [];
+    try { await chiudiBannerCookie(); } catch (e) { segnala('banner cookie', e); }
+    try { await scegliMetodoClassico(); } catch (e) { segnala('scelta metodo', e); }
+    try { await avviaRegistrazione(); } catch (e) { segnala('apertura modulo', e); }
     // Credenziali per questo sito (generate solo se la pagina ha davvero campi username/password)
     profile.__creds = await getCredentials(profile);
 
@@ -2631,7 +2651,9 @@
   /* ------------------------------------------------------------------ */
 
   const RX_CLASSICA = /\b(registrazione classica|registrazione tradizionale|registrazione manuale|inserimento manuale|compila(zione)? manuale|non hai spid|senza spid|prosegui senza spid|registrati senza spid|modulo di registrazione)\b/;
-  const RX_DIGITALE = /\b(spid|cie|carta d identita elettronica|identita digitale|entra con)\b/;
+  // Alternative "rapide" alla registrazione classica: SPID/CIE, ma anche la scansione del
+  // documento con la fotocamera (Fastbet, Zonagioco, Snai) o il riconoscimento video
+  const RX_DIGITALE = /\b(spid|cie|carta d identita elettronica|identita digitale|entra con|scansion|scansiona|fotocamera|foto del documento|selfie|riconoscimento (video|facciale)|registrazione veloce|registrazione rapida|ocr)\b/;
 
   /* ------------------------------------------------------------------ */
   /*  Banner dei cookie: spesso coprono il modulo e bloccano i clic.      */
@@ -2721,6 +2743,21 @@
           await sleep(1800);
           return true;
         }
+      }
+    }
+
+    // Schede senza testo (Betsson): si riconoscono dalla classe, es. "cg-classic-signup-start"
+    if (!RX_CLASSICA.test(testo)) {
+      const perClasse = Array.from(document.querySelectorAll('[class*="classic" i], [id*="classic" i], [class*="manuale" i], [id*="manuale" i]'))
+        .filter((el) => isVisible(el) && el.getBoundingClientRect().height > 20 && !el.closest('#cr-autofill-panel'))
+        .filter((el) => !/spid|cie/.test(norm(`${el.id || ''}`)))
+        .sort((a, b) => a.getBoundingClientRect().height - b.getBoundingClientRect().height);
+      if (perClasse.length) {
+        console.log('[Compila Registrazione] scelgo la registrazione classica (riconosciuta dalla classe)');
+        REPORT.note.push('scelta la registrazione classica (scheda senza testo, riconosciuta dalla classe)');
+        realClick(perClasse[0]);
+        await sleep(1800);
+        return true;
       }
     }
 
