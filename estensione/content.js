@@ -428,6 +428,10 @@
   function testoDelRiquadro(el) {
     let n = el.parentElement;
     for (let i = 0; i < 3 && n; i++, n = n.parentElement) {
+      // Il testo vale come etichetta solo se nel riquadro c'è questo campo e nessun altro:
+      // in un riquadro con più campi (Giochi24: tutto il modulo) il testo non è di nessuno
+      // in particolare e verrebbe attribuito per sbaglio a tutti.
+      if (n.querySelectorAll('input:not([type=hidden]):not([type=submit]):not([type=button]), select, textarea').length > 1) return '';
       const t = norm(n.textContent || '');
       if (t.length >= 3 && t.length <= 200) return t;
     }
@@ -2182,7 +2186,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.66'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.67'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
@@ -2848,7 +2852,8 @@
     // Seconda scelta: i link del tipo "non hai SPID?".
     const RX_SOLO_DIGITALE = /\b(sistema pubblico|identita digitale|entra con spid|accedi con spid|con cie|carta d identita elettronica)\b/;
     const preferiti = [], ripieghi = [];
-    for (const el of document.querySelectorAll('div, a, button, li, section, article, [role="button"]')) {
+    // Anche p/span/label: su LeoVegas l'invito è un <p> "Registrazione manuale? Clicca qui"
+    for (const el of document.querySelectorAll('div, a, button, li, section, article, p, span, label, [role="button"]')) {
       if (!isVisible(el) || el.closest('#cr-autofill-panel')) continue;
       const t = norm(el.innerText || '');
       if (!t || t.length > 260 || !RX_CLASSICA.test(t)) continue;
@@ -2865,7 +2870,8 @@
     // .card-body, il link __doPostBack è un fratello), quindi a ogni livello si guarda dentro.
     const classi = /card|box|scheda|btn|button|signup|start|classic|metodo|method|option|wrapper|col/;
     const cliccabile = (el) => el && (el.tagName === 'A' || el.tagName === 'BUTTON' || el.getAttribute('role') === 'button');
-    const azione = /\b(registrati|prosegui|continua|scegli|inizia|avanti|seleziona)\b/;
+    // "clicca qui" / "qui": l'invito generico accanto alla frase ("Registrazione manuale? Clicca qui")
+    const azione = /\b(registrati|prosegui|continua|scegli|inizia|avanti|seleziona|clicca( qui)?|fai clic|qui)\b/;
     let scelto = null;
     for (let n = lista[0], i = 0; n && i < 5 && !scelto; n = n.parentElement, i++) {
       if (cliccabile(n)) { scelto = n; break; }
@@ -2874,6 +2880,8 @@
       scelto = dentro.find((b) => azione.test(norm(b.innerText || b.value || '')))
         || dentro.find((b) => /^(javascript:|#)/i.test(b.getAttribute('href') || '') || b.getAttribute('onclick'))
         || (classi.test(norm(`${n.className || ''} ${n.id || ''}`)) ? dentro[0] : null)
+        // frase breve con un solo cliccabile dentro: non c'è ambiguità
+        || (dentro.length === 1 && norm(n.innerText || '').length <= 100 ? dentro[0] : null)
         || null;
     }
     if (!scelto) scelto = lista[0];
