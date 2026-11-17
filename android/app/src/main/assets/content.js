@@ -451,7 +451,7 @@
    *  kind         → 'text' | 'select' | 'radio' | 'date' | 'any'
    */
   const RX_NASCITA = /\b(nascita|nato|nata|birth|born|natal)\b/;
-  const RX_RILASCIO = /\b(rilascio|rilasciato|rilasciata|emissione|emesso|issue|issued|issuing|release|released|emission)\b/;
+  const RX_RILASCIO = /\b(rilascio|rilasciato|rilasciata|emissione|emesso|issue|issued|issuing|release|released|emission|id ?card ?place|card ?place|card ?issue|luogo del documento)\b/;
   const RX_SCADENZA = /\b(scadenza|scade|scad|validita|valido|expiry|expiration|expire|expires|valid)\b/;
   const RX_DOC_DATES = new RegExp(RX_RILASCIO.source + '|' + RX_SCADENZA.source);
 
@@ -655,14 +655,14 @@
     /* --- Documento d'identità --- */
     {
       key: 'tipoDocumento',
-      match: /\b(tipo di documento|tipo documento|tipodocumento|tipo doc|document ?type|doc ?type|id ?type|tipologia documento|documento di identita|documento d identita|documento)\b/,
+      match: /\b(tipo di documento|tipo documento|tipodocumento|tipo doc|document ?type|doc ?type|id ?type|id ?card ?type|card ?type|tipologia documento|documento di identita|documento d identita|documento)\b/,
       exclude: /\b(numero|number|rilascio|rilasciato|scadenza|expiry|issued|issue|carica|upload|file|fronte|retro|nazionalita|nationality)\b/,
       value: (p) => p.tipoDocumento
     },
     {
       key: 'numeroDocumento',
-      match: /\b(numero documento|numero di documento|numero del documento|num documento|n documento|nr documento|numerodocumento|document ?number|doc ?number|id ?number|numero carta|numero patente|numero passaporto|numero identita|doc num|docnum|docnumber)\b/,
-      exclude: /\b(telefono|phone|cell|carta di credito|credit|card number|cvv|iban|conto)\b/,
+      match: /\b(numero documento|numero di documento|numero del documento|num documento|n documento|nr documento|numerodocumento|document ?number|doc ?number|id ?number|id ?card ?number|numero carta|numero patente|numero passaporto|numero identita|doc num|docnum|docnumber)\b/,
+      exclude: /\b(telefono|phone|cell|carta di credito|credit ?card|credit|cvv|iban|conto)\b/,
       value: (p) => p.numeroDocumento
     },
     {
@@ -681,7 +681,7 @@
     // vanno riempiti con il comune che ha rilasciato il documento, MAI con quello di residenza.
     {
       key: 'comuneRilascio',
-      match: /\b(comune|citta|city|localita|town)\b/,
+      match: /\b(comune|citta|city|localita|town|place|luogo)\b/,
       context: RX_RILASCIO,
       requireContext: true,
       exclude: /\b(provincia|province|prov|stato|nazione|country|estero|cap|zip|nascita|birth|residenza)\b/,
@@ -706,7 +706,7 @@
       key: 'dataScadenza',
       match: /\b(data di scadenza|data scadenza|datascadenza|scadenza|scade il|valido fino|validita|expiry ?date|expiration ?date|expires|valid until|exp date)\b/,
       kind: 'date',
-      exclude: /\b(rilascio|issue|nascita|birth|carta di credito|credit|card|cvv)\b/,
+      exclude: /\b(rilascio|issue|nascita|birth|carta di credito|credit ?card|credit|cvv)\b/,
       value: (p, d) => formatStoredDate(p.dataScadenza, d)
     },
 
@@ -2109,7 +2109,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.52'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.53'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
