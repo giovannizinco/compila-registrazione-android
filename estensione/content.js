@@ -2128,7 +2128,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.56'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.57'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
@@ -2788,9 +2788,12 @@
     }
     // Se la scheda contiene un suo pulsante ("Registrati", "Prosegui"...), il clic va su quello:
     // è il caso di Eurobet, dove le due schede hanno un pulsante identico ciascuna.
-    const dentro = Array.from(scelto.querySelectorAll('button, a, [role="button"]'))
-      .filter((b) => isVisible(b) && !b.disabled)
-      .find((b) => /\b(registrati|prosegui|continua|scegli|inizia|avanti|seleziona)\b/.test(norm(b.innerText || b.value || '')));
+    const candidatiDentro = Array.from(scelto.querySelectorAll('button, a, [role="button"]'))
+      .filter((b) => isVisible(b) && !b.disabled);
+    const dentro = candidatiDentro.find((b) => /\b(registrati|prosegui|continua|scegli|inizia|avanti|seleziona)\b/.test(norm(b.innerText || b.value || '')))
+      // Schede senza pulsante parlante (BetFlag): il clic deve finire sul link che fa il postback
+      || candidatiDentro.find((b) => /^(javascript:|#)/i.test(b.getAttribute('href') || '') || b.getAttribute('onclick'))
+      || (!['A', 'BUTTON'].includes(scelto.tagName) && scelto.getAttribute('role') !== 'button' ? candidatiDentro[0] : null);
     if (dentro) scelto = dentro;
     console.log('[Compila Registrazione] scelgo la registrazione classica:', norm(scelto.innerText || '').slice(0, 60));
     REPORT.note.push('scelta la registrazione classica (il sito proponeva anche SPID/CIE)');
