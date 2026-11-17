@@ -2165,7 +2165,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.62'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.63'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
@@ -2833,10 +2833,23 @@
         || null;
     }
     if (!scelto) scelto = lista[0];
-    console.log('[Compila Registrazione] scelgo la registrazione classica:', norm(scelto.innerText || '').slice(0, 60));
+    console.log('[Compila Registrazione] scelgo la registrazione classica:',
+      scelto.tagName + ' href=' + String(scelto.getAttribute && scelto.getAttribute('href') || '-').slice(0, 40),
+      norm(scelto.innerText || '').slice(0, 50));
     REPORT.note.push('scelta la registrazione classica (il sito proponeva anche SPID/CIE)');
+    const quantiCampi = () => document.querySelectorAll('input:not([type=hidden]), select').length;
+    const primaCampi = quantiCampi(), primaTesto = norm((document.body.innerText || '').slice(0, 1500));
     realClick(scelto);
     await sleep(1500);
+    // Se la pagina non si è mossa e il link è di tipo "javascript:", lo si fa eseguire alla
+    // pagina tramite il service worker: Chrome non lascia partire quei link da un'estensione.
+    const fermo = quantiCampi() === primaCampi && norm((document.body.innerText || '').slice(0, 1500)) === primaTesto;
+    const href = (scelto.getAttribute && scelto.getAttribute('href')) || '';
+    if (fermo && /^javascript:/i.test(href)) {
+      console.log('[Compila Registrazione] la pagina non si è mossa: eseguo il link dal service worker');
+      eseguiJavascriptHref(scelto);
+      await sleep(2500);
+    }
     return true;
   }
 
