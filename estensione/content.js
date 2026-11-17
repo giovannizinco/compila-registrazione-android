@@ -1592,8 +1592,8 @@
     const annullato = !el.dispatchEvent(new MouseEvent('click', { ...base, buttons: 0 }));
     // Un click "finto" non fa partire i link: con href="javascript:…" o "#" serve il metodo
     // click() dell'elemento, che esegue davvero l'azione.
-    if (!annullato && el.tagName === 'A' && /^(javascript:|#)/i.test(el.getAttribute('href') || '')) {
-      try { el.click(); } catch (_) {}
+    if (el.tagName === 'A' && /^(javascript:|#)/i.test(el.getAttribute('href') || '')) {
+      if (!annullato) { try { el.click(); } catch (_) {} }
       // Chrome non lascia che un'estensione faccia partire un indirizzo "javascript:":
       // il codice del link va consegnato alla pagina, che lo esegue da sé (BetFlag: __doPostBack)
       eseguiJavascriptHref(el);
@@ -1612,6 +1612,7 @@
       s.textContent = codice;
       (document.head || document.documentElement).appendChild(s);
       s.remove();
+      console.log('[Compila Registrazione] eseguo il link della pagina:', codice.slice(0, 70));
       return true;
     } catch (e) { segnala('link javascript', e); return false; }
   }
@@ -2147,7 +2148,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.59'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.61'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
@@ -2913,7 +2914,7 @@
     return (auto && window.top === window) ? runWizard() : run();
   }
 
-  async function runWizard(maxPassi = 8) {
+  async function runWizard(maxPassi = 12) {
     let filled = 0, passi = 0, motivo = '', ultimo = {}, schedeOk = 0;
     const scadenza = Date.now() + 180000; // mai più di tre minuti filati: meglio fermarsi e dirlo
     for (let i = 0; i <= maxPassi; i++) {
