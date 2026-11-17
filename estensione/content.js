@@ -298,13 +298,21 @@
     }
     for (const [, radios] of gruppi) {
       if (radios.length !== 2 || radios.some((r) => r.checked)) continue;
-      const etichette = radios.map((r) => norm(labelTextFor(r) || r.value || ''));
+      // L'etichetta buona è quella attaccata al radio ("Sì"/"No"), non il testo del gruppo
+      const etichetta = (r) => {
+        const l = (r.labels && r.labels[0]) || r.closest('label')
+          || (r.id && r.ownerDocument.querySelector(`label[for="${CSS.escape(r.id)}"]`));
+        const t = l ? norm(l.textContent || '') : '';
+        return t || norm(r.getAttribute('aria-label') || r.value || '');
+      };
+      const etichette = radios.map(etichetta);
       const indiceSi = etichette.findIndex((t) => /^(si|s|yes|y|accetto|acconsento)$/.test(t));
       const indiceNo = etichette.findIndex((t) => /^(no|n|non accetto|non acconsento)$/.test(t));
       if (indiceSi < 0 || indiceNo < 0) continue;
       // Il contenitore più vicino spesso contiene solo "Sì No": si sale finché il testo dice qualcosa
       let cont = radios[0].closest('fieldset, .form-group, li, div') || radios[0].parentElement;
-      for (let i = 0; i < 4 && cont && (cont.textContent || '').trim().length < 25; i++) cont = cont.parentElement;
+      // conta il testo "ripulito": gli spazi e gli a capo del markup falserebbero la lunghezza
+      for (let i = 0; i < 5 && cont && norm(cont.textContent || '').length < 25; i++) cont = cont.parentElement;
       const contesto = norm(((cont && cont.textContent) || '').slice(0, 400));
       const commerciale = RX_MARKETING.test(contesto);
       if (!commerciale && !RX_CONSENSO.test(contesto)) continue;
@@ -2101,7 +2109,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.50'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.52'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
