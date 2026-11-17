@@ -2128,7 +2128,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.57'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.58'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
@@ -2779,22 +2779,23 @@
       .sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);   // il più specifico
     if (!lista.length) return false;
 
-    // Dal testo si risale alla scheda/pulsante che riceve davvero il clic
-    const classi = /card|box|scheda|btn|button|signup|start|classic|metodo|method|option/;
-    let scelto = lista[0];
-    for (let n = scelto, i = 0; n && i < 4; n = n.parentElement, i++) {
-      if (n.tagName === 'A' || n.tagName === 'BUTTON' || n.getAttribute('role') === 'button'
-          || classi.test(norm(`${n.className || ''} ${n.id || ''}`))) { scelto = n; break; }
+    // Dal testo si risale alla scheda e poi al pulsante che riceve davvero il clic.
+    // Attenzione: il link può NON stare dentro il riquadro di testo (BetFlag: il testo è in
+    // .card-body, il link __doPostBack è un fratello), quindi a ogni livello si guarda dentro.
+    const classi = /card|box|scheda|btn|button|signup|start|classic|metodo|method|option|wrapper|col/;
+    const cliccabile = (el) => el && (el.tagName === 'A' || el.tagName === 'BUTTON' || el.getAttribute('role') === 'button');
+    const azione = /\b(registrati|prosegui|continua|scegli|inizia|avanti|seleziona)\b/;
+    let scelto = null;
+    for (let n = lista[0], i = 0; n && i < 5 && !scelto; n = n.parentElement, i++) {
+      if (cliccabile(n)) { scelto = n; break; }
+      const dentro = Array.from(n.querySelectorAll('button, a, [role="button"]'))
+        .filter((b) => isVisible(b) && !b.disabled && !RX_SOLO_DIGITALE.test(norm(b.innerText || '')));
+      scelto = dentro.find((b) => azione.test(norm(b.innerText || b.value || '')))
+        || dentro.find((b) => /^(javascript:|#)/i.test(b.getAttribute('href') || '') || b.getAttribute('onclick'))
+        || (classi.test(norm(`${n.className || ''} ${n.id || ''}`)) ? dentro[0] : null)
+        || null;
     }
-    // Se la scheda contiene un suo pulsante ("Registrati", "Prosegui"...), il clic va su quello:
-    // è il caso di Eurobet, dove le due schede hanno un pulsante identico ciascuna.
-    const candidatiDentro = Array.from(scelto.querySelectorAll('button, a, [role="button"]'))
-      .filter((b) => isVisible(b) && !b.disabled);
-    const dentro = candidatiDentro.find((b) => /\b(registrati|prosegui|continua|scegli|inizia|avanti|seleziona)\b/.test(norm(b.innerText || b.value || '')))
-      // Schede senza pulsante parlante (BetFlag): il clic deve finire sul link che fa il postback
-      || candidatiDentro.find((b) => /^(javascript:|#)/i.test(b.getAttribute('href') || '') || b.getAttribute('onclick'))
-      || (!['A', 'BUTTON'].includes(scelto.tagName) && scelto.getAttribute('role') !== 'button' ? candidatiDentro[0] : null);
-    if (dentro) scelto = dentro;
+    if (!scelto) scelto = lista[0];
     console.log('[Compila Registrazione] scelgo la registrazione classica:', norm(scelto.innerText || '').slice(0, 60));
     REPORT.note.push('scelta la registrazione classica (il sito proponeva anche SPID/CIE)');
     realClick(scelto);
