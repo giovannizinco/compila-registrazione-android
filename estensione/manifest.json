@@ -2,12 +2,13 @@
   "manifest_version": 3,
   "name": "Compila Registrazione",
   "description": "Compila automaticamente i form di registrazione (anagrafica, nascita, residenza, contatti) con i tuoi dati. Uso personale.",
-  "version": "1.9.61",
+  "version": "1.9.62",
   "permissions": [
     "storage",
     "unlimitedStorage",
     "activeTab",
-    "webNavigation"
+    "webNavigation",
+    "scripting"
   ],
   "background": {
     "service_worker": "background.js"
@@ -40,5 +41,8 @@
         "<all_urls>"
       ]
     }
+  ],
+  "host_permissions": [
+    "<all_urls>"
   ]
 }

@@ -39,6 +39,29 @@ async function runInAllFrames(tabId, type) {
 // fare fetch di risorse dell'estensione, per via della CSP della pagina) e la tiene in cache.
 let comuniCache = null;
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  // Esegue un pezzo di codice nel "mondo" della pagina: serve per i link href="javascript:…"
+  // (ASP.NET __doPostBack), che Chrome non lascia partire da uno script di estensione.
+  if (msg?.type === 'RUN_IN_PAGE') {
+    const tabId = sender.tab && sender.tab.id;
+    if (tabId == null || !chrome.scripting) { sendResponse({ ok: false }); return true; }
+    chrome.scripting.executeScript({
+      target: { tabId, frameIds: [sender.frameId || 0] },
+      world: 'MAIN',
+      func: (codice) => {
+        try {
+          const s = document.createElement('script');
+          s.textContent = codice;
+          (document.head || document.documentElement).appendChild(s);
+          s.remove();
+          return true;
+        } catch (_) { return false; }
+      },
+      args: [String(msg.code || '').slice(0, 4000)]
+    }).then((r) => sendResponse({ ok: !!(r && r[0] && r[0].result) }))
+      .catch((e) => { console.warn('[Compila Registrazione] RUN_IN_PAGE', e); sendResponse({ ok: false }); });
+    return true;
+  }
+
   if (msg?.type === 'GET_COMUNI') {
     (async () => {
       try {

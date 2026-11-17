@@ -1600,21 +1600,38 @@
     }
   }
 
-  /** Esegue nella pagina il codice di un link href="javascript:…". */
+  /**
+   * Esegue nella pagina il codice di un link href="javascript:…".
+   * Lo script creato da noi non sempre parte (il contesto dell'estensione è separato), quindi
+   * il lavoro vero lo fa il service worker con chrome.scripting nel "mondo" della pagina.
+   */
   function eseguiJavascriptHref(el) {
     const href = el.getAttribute('href') || '';
     if (!/^javascript:/i.test(href)) return false;
     let codice = href.replace(/^javascript:/i, '').trim();
     try { codice = decodeURIComponent(codice); } catch (_) {}
-    if (!codice || codice === 'void(0)' || codice === 'void(0);') return false;
+    if (!codice || /^void\(0\);?$/.test(codice)) return false;
+    console.log('[Compila Registrazione] eseguo il link della pagina:', codice.slice(0, 70));
+    let viaSfondo = false;
+    try {
+      chrome.runtime.sendMessage({ type: 'RUN_IN_PAGE', code: codice }, (res) => {
+        void chrome.runtime.lastError;
+        viaSfondo = !!(res && res.ok);
+        if (!viaSfondo) iniettaScript(codice);
+      });
+      return true;
+    } catch (e) { segnala('link javascript', e); }
+    return iniettaScript(codice);
+  }
+
+  function iniettaScript(codice) {
     try {
       const s = document.createElement('script');
       s.textContent = codice;
       (document.head || document.documentElement).appendChild(s);
       s.remove();
-      console.log('[Compila Registrazione] eseguo il link della pagina:', codice.slice(0, 70));
       return true;
-    } catch (e) { segnala('link javascript', e); return false; }
+    } catch (e) { segnala('iniezione script', e); return false; }
   }
 
   /** Sequenza completa di eventi che simula la digitazione utente. */
@@ -2148,7 +2165,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.61'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.62'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
