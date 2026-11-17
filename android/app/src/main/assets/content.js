@@ -428,10 +428,6 @@
   function testoDelRiquadro(el) {
     let n = el.parentElement;
     for (let i = 0; i < 3 && n; i++, n = n.parentElement) {
-      // Il testo vale come etichetta solo se nel riquadro c'è questo campo e nessun altro:
-      // in un riquadro con più campi (Giochi24: tutto il modulo) il testo non è di nessuno
-      // in particolare e verrebbe attribuito per sbaglio a tutti.
-      if (n.querySelectorAll('input:not([type=hidden]):not([type=submit]):not([type=button]), select, textarea').length > 1) return '';
       const t = norm(n.textContent || '');
       if (t.length >= 3 && t.length <= 200) return t;
     }
@@ -2186,7 +2182,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.68'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.66'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
@@ -2708,7 +2704,7 @@
   /*  registrazione classica, quella con l'inserimento manuale.           */
   /* ------------------------------------------------------------------ */
 
-  const RX_CLASSICA = /\b(registrazione classica|registrazione tradizionale|registrazione manuale|inserimento manuale|compila(zione)? manuale|non hai spid|senza spid|prosegui senza spid|registrati senza spid|modulo di registrazione|hai un documento diverso|un documento diverso|documento diverso dal|documento differente|altro documento|altri documenti)\b/;
+  const RX_CLASSICA = /\b(registrazione classica|registrazione tradizionale|registrazione manuale|inserimento manuale|compila(zione)? manuale|non hai spid|senza spid|prosegui senza spid|registrati senza spid|modulo di registrazione)\b/;
   // Alternative "rapide" alla registrazione classica: SPID/CIE, ma anche la scansione del
   // documento con la fotocamera (Fastbet, Zonagioco, Snai) o il riconoscimento video
   const RX_DIGITALE = /\b(spid|cie|carta d identita elettronica|identita digitale|entra con|scansion|scansiona|fotocamera|foto del documento|selfie|riconoscimento (video|facciale)|registrazione veloce|registrazione rapida|ocr)\b/;
@@ -2851,35 +2847,16 @@
     // Prima scelta: chi dice davvero "registrazione classica/manuale" e NON descrive lo SPID.
     // Seconda scelta: i link del tipo "non hai SPID?".
     const RX_SOLO_DIGITALE = /\b(sistema pubblico|identita digitale|entra con spid|accedi con spid|con cie|carta d identita elettronica)\b/;
-    // "Hai un documento diverso dalla carta d'identità elettronica? Clicca qui" (Sunbet, William Hill):
-    // è l'invito alla registrazione classica, anche se nomina la carta d'identità elettronica.
-    const RX_ALTRO_DOC = /\b(hai un documento diverso|un documento diverso|documento diverso dal|documento differente|altro documento|altri documenti)\b/;
-    // Testi che descrivono la registrazione con la foto/scansione del documento: NON è la via classica.
-    const RX_SCANSIONE = /\b(registrazione veloce|registrazione rapida|carica(ndo)? i (tuoi )?documenti|scansion|scansiona|fotocamera|foto del documento|selfie|riconoscimento (video|facciale)|ocr)\b/;
-    const RX_SOLO_SENZA_SPID = /\b(non hai spid|senza spid)\b/;
-    const preferiti = [], ripieghi = [], ultimi = [];
-    // Anche p/span/label: su LeoVegas l'invito è un <p> "Registrazione manuale? Clicca qui"
-    for (const el of document.querySelectorAll('div, a, button, li, section, article, p, span, label, [role="button"]')) {
+    const preferiti = [], ripieghi = [];
+    for (const el of document.querySelectorAll('div, a, button, li, section, article, [role="button"]')) {
       if (!isVisible(el) || el.closest('#cr-autofill-panel')) continue;
       const t = norm(el.innerText || '');
       if (!t || t.length > 260 || !RX_CLASSICA.test(t)) continue;
-      const altroDoc = RX_ALTRO_DOC.test(t);
-      if (RX_SOLO_DIGITALE.test(t) && !altroDoc) continue;           // è la scheda dello SPID
-      if (RX_SCANSIONE.test(t) && !altroDoc) continue;               // è la scheda della scansione
-      if (altroDoc || /\b(registrazione classica|registrazione tradizionale|registrazione manuale|inserimento manuale|compila manuale|compilazione manuale)\b/.test(t)) preferiti.push(el);
-      else if (RX_SOLO_SENZA_SPID.test(t)) {
-        // "NON HAI SPID?" da solo non dice che la via è classica: su Sunbet è il titolo della
-        // scheda che carica le foto del documento. Vale solo se il riquadro intorno non parla
-        // di scansione.
-        let dentroScansione = false;
-        for (let n = el.parentElement, i = 0; n && i < 4; n = n.parentElement, i++) {
-          const tc = norm((n.innerText || '').slice(0, 600));
-          if (tc.length <= 600 && RX_SCANSIONE.test(tc)) { dentroScansione = true; break; }
-        }
-        if (!dentroScansione) ultimi.push(el);
-      } else ripieghi.push(el);
+      if (RX_SOLO_DIGITALE.test(t)) continue;                       // è la scheda dello SPID
+      if (/\b(registrazione classica|registrazione tradizionale|registrazione manuale|inserimento manuale|compila manuale|compilazione manuale)\b/.test(t)) preferiti.push(el);
+      else ripieghi.push(el);
     }
-    const lista = (preferiti.length ? preferiti : (ripieghi.length ? ripieghi : ultimi))
+    const lista = (preferiti.length ? preferiti : ripieghi)
       .sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);   // il più specifico
     if (!lista.length) return false;
 
@@ -2888,26 +2865,15 @@
     // .card-body, il link __doPostBack è un fratello), quindi a ogni livello si guarda dentro.
     const classi = /card|box|scheda|btn|button|signup|start|classic|metodo|method|option|wrapper|col/;
     const cliccabile = (el) => el && (el.tagName === 'A' || el.tagName === 'BUTTON' || el.getAttribute('role') === 'button');
-    // "clicca qui" / "qui": l'invito generico accanto alla frase ("Registrazione manuale? Clicca qui")
-    const azione = /\b(registrati|prosegui|continua|scegli|inizia|avanti|seleziona|clicca( qui)?|fai clic|qui)\b/;
+    const azione = /\b(registrati|prosegui|continua|scegli|inizia|avanti|seleziona)\b/;
     let scelto = null;
     for (let n = lista[0], i = 0; n && i < 5 && !scelto; n = n.parentElement, i++) {
       if (cliccabile(n)) { scelto = n; break; }
-      let dentro = Array.from(n.querySelectorAll('button, a, [role="button"], [onclick]'))
+      const dentro = Array.from(n.querySelectorAll('button, a, [role="button"]'))
         .filter((b) => isVisible(b) && !b.disabled && !RX_SOLO_DIGITALE.test(norm(b.innerText || '')));
-      // Sunbet: l'invito è uno <span> senza ruolo né href, cliccabile solo per cursor:pointer
-      if (!dentro.length && norm(n.innerText || '').length <= 160) {
-        dentro = Array.from(n.querySelectorAll('span, div, strong, u, i, em'))
-          .filter((b) => !b.children.length && isVisible(b) && norm(b.innerText || '').length >= 2
-            && norm(b.innerText || '').length <= 40
-            && getComputedStyle(b).cursor === 'pointer'
-            && azione.test(norm(b.innerText || '')));
-      }
       scelto = dentro.find((b) => azione.test(norm(b.innerText || b.value || '')))
         || dentro.find((b) => /^(javascript:|#)/i.test(b.getAttribute('href') || '') || b.getAttribute('onclick'))
         || (classi.test(norm(`${n.className || ''} ${n.id || ''}`)) ? dentro[0] : null)
-        // frase breve con un solo cliccabile dentro: non c'è ambiguità
-        || (dentro.length === 1 && norm(n.innerText || '').length <= 100 ? dentro[0] : null)
         || null;
     }
     if (!scelto) scelto = lista[0];
