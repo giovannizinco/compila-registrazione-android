@@ -2182,7 +2182,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.64'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.65'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
@@ -2778,6 +2778,12 @@
 
   /** Se la pagina chiede come registrarsi, sceglie la via classica. Vero se ha cliccato. */
   async function scegliMetodoClassico() {
+    // Se il modulo è già aperto non si sceglie più niente: rifarlo rimanderebbe indietro
+    // (BetFlag: la pagina classica contiene ancora la scritta "REGISTRAZIONE CLASSICA")
+    const campiVisibili = Array.from(document.querySelectorAll('input:not([type=hidden]), select, textarea'))
+      .filter((e) => isVisible(e) && !/^(submit|button|image|reset)$/i.test(e.type || '') && !isLoginContext(e));
+    if (campiVisibili.length >= 3) return false;
+
     const testo = norm(((document.body && document.body.innerText) || '').slice(0, 4000));
 
     // Caso a parte: "Preferisci inserire tu i dati richiesti? Continua qui" (Snai, Sisal),
