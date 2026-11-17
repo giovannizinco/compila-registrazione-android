@@ -2182,7 +2182,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.65'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.66'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
@@ -2785,6 +2785,27 @@
     if (campiVisibili.length >= 3) return false;
 
     const testo = norm(((document.body && document.body.innerText) || '').slice(0, 4000));
+
+    // Prima di tutto: la scheda "classica" spesso si riconosce da classe, id o onclick
+    // (Betsson: cg-classic-signup-start; Sunbet: handleIntegration('cg-signup-card-classic');
+    // BetFlag: id ...ClassicaLink). È il modo più affidabile, perché il testo può ingannare:
+    // su Sunbet la scheda classica si intitola "Hai un documento diverso dalla CIE?".
+    const perAttributi = Array.from(document.querySelectorAll('a, button, div, li, section, [role="button"]'))
+      .filter((el) => {
+        if (!isVisible(el) || el.closest('#cr-autofill-panel')) return false;
+        const segni = norm(`${el.className || ''} ${el.id || ''} ${el.getAttribute('onclick') || ''} ${el.getAttribute('href') || ''}`);
+        if (!/\bclassic|classica|manuale\b/.test(segni)) return false;
+        if (/spid|cie|jumio|ocr|scan|selfie|video/.test(segni)) return false;
+        return el.getBoundingClientRect().height > 15;
+      })
+      .sort((a, b) => a.getBoundingClientRect().height - b.getBoundingClientRect().height);
+    if (perAttributi.length) {
+      const scelta = perAttributi[0];
+      REPORT.note.push('scelta la registrazione classica (riconosciuta da classe/onclick)');
+      realClick(scelta);
+      await sleep(2000);
+      return true;
+    }
 
     // Caso a parte: "Preferisci inserire tu i dati richiesti? Continua qui" (Snai, Sisal),
     // cioè l'alternativa alla registrazione fotografando il documento.
