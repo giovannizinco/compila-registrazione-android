@@ -1611,7 +1611,24 @@
     let codice = href.replace(/^javascript:/i, '').trim();
     try { codice = decodeURIComponent(codice); } catch (_) {}
     if (!codice || /^void\(0\);?$/.test(codice)) return false;
-    console.log('[Compila Registrazione] eseguo il link della pagina:', codice.slice(0, 70));
+
+    // Caso frequentissimo sui siti ASP.NET (BetFlag, Betpoint): __doPostBack('TARGET','ARG').
+    // Si può fare senza eseguire codice: basta riempire i due campi nascosti e inviare il form,
+    // cosa che l'estensione può fare direttamente.
+    const pb = codice.match(/__doPostBack\(\s*['"]([^'"]*)['"]\s*,\s*['"]([^'"]*)['"]\s*\)/);
+    if (pb) {
+      const form = el.closest('form') || document.forms[0];
+      const target = form && form.querySelector('input[name="__EVENTTARGET"]');
+      const arg = form && form.querySelector('input[name="__EVENTARGUMENT"]');
+      if (form && target) {
+        const setter = nativeSetter(target);
+        if (setter) setter.call(target, pb[1]); else target.value = pb[1];
+        if (arg) { const sa = nativeSetter(arg); if (sa) sa.call(arg, pb[2]); else arg.value = pb[2]; }
+        REPORT.note.push(`invio il modulo del sito (postback "${pb[1].slice(0, 40)}")`);
+        try { form.submit(); return true; } catch (e) { segnala('invio form postback', e); }
+      }
+    }
+    REPORT.note.push('eseguo il codice del link tramite il service worker');
     let viaSfondo = false;
     try {
       chrome.runtime.sendMessage({ type: 'RUN_IN_PAGE', code: codice }, (res) => {
@@ -2165,7 +2182,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.63'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.64'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
@@ -2846,7 +2863,7 @@
     const fermo = quantiCampi() === primaCampi && norm((document.body.innerText || '').slice(0, 1500)) === primaTesto;
     const href = (scelto.getAttribute && scelto.getAttribute('href')) || '';
     if (fermo && /^javascript:/i.test(href)) {
-      console.log('[Compila Registrazione] la pagina non si è mossa: eseguo il link dal service worker');
+      REPORT.note.push('la pagina non si è mossa dopo il clic: provo a inviare io il modulo');
       eseguiJavascriptHref(scelto);
       await sleep(2500);
     }
