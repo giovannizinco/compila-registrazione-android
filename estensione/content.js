@@ -218,7 +218,7 @@
   /*  Marketing / profilazione → tolte (anche se il sito le preseleziona) */
   /* ------------------------------------------------------------------ */
 
-  const RX_MARKETING = /\b(newsletter|sms|mms|email promozional|offerte commerciali|comunicazioni commerciali|finalita commerciali|marketing|promozional|promozioni|pubblicit|profilazione|profilati|abitudini|terze parti|partner|sondagg|advertising|commercial offers)\b/;
+  const RX_MARKETING = /\b(newsletter|sms|mms|email promozional|offerte commerciali|comunicazioni commerciali|finalita commerciali|marketing|promozional|promozioni|pubblicit|profilazione|profilati|abitudini|terze parti|partner|sondagg|advertising|commercial offers|ricezione comunicazioni|comunicazioni|aggiornament|iniziative|novita)\b/;
   const RX_CONSENSO = /\b(dichiaro|dichiara|accetto|accetta|acconsento|ho letto|letto e|presa visione|preso visione|termini|condizioni|contratto|regolament|clausole|informativa|privacy|trattamento dei (miei )?dati|maggiorenne|maggiore eta|18 anni|veridicita|consapevole|accetto il|accetto i|accetto le|terms|conditions)\b/;
 
   function collectCheckboxes(root = document, acc = []) {
@@ -2101,7 +2101,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.49'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.50'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
@@ -2794,7 +2794,9 @@
     if (document.querySelector('iframe[src*="recaptcha" i], iframe[src*="hcaptcha" i], iframe[src*="turnstile" i], .g-recaptcha, .h-captcha'))
       return "c'è un captcha da risolvere";
     // Il sito dice che quell'identità ha già un conto: inutile insistere
-    if (/\b(codice fiscale (e |gia )?(gia )?(associato|registrato|presente|in uso)|gia associato a un conto|conto gioco risulta gia|utente gia registrato|account gia (esistente|registrato)|email gia (registrata|associata|in uso))\b/.test(txt))
+    if (/\b(codice fiscale (e |gia )?(gia )?(associato|registrato|presente|in uso)|gia associato a un conto|conto gioco risulta gia|utente gia registrato|account gia (esistente|registrato)|email gia (registrata|associata|in uso))\b/.test(txt)
+      || /\b(indirizzo )?email[^.]{0,30}\bgia\b[^.]{0,20}\b(in uso|registrat|associat|utilizzat)/.test(txt)
+      || /\bnome utente[^.]{0,30}\bgia\b[^.]{0,20}\b(in uso|registrat|utilizzat)/.test(txt))
       return 'il sito dice che questi dati hanno già un conto';
     if (RX_OTP.test(txt)) return 'serve il codice di verifica (OTP)';
     const verifica = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"]'))
