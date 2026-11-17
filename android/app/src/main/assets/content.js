@@ -1591,10 +1591,29 @@
     el.dispatchEvent(new MouseEvent('mouseup', { ...base, buttons: 0 }));
     const annullato = !el.dispatchEvent(new MouseEvent('click', { ...base, buttons: 0 }));
     // Un click "finto" non fa partire i link: con href="javascript:…" o "#" serve il metodo
-    // click() dell'elemento, che esegue davvero l'azione (BetFlag usa __doPostBack così).
+    // click() dell'elemento, che esegue davvero l'azione.
     if (!annullato && el.tagName === 'A' && /^(javascript:|#)/i.test(el.getAttribute('href') || '')) {
       try { el.click(); } catch (_) {}
+      // Chrome non lascia che un'estensione faccia partire un indirizzo "javascript:":
+      // il codice del link va consegnato alla pagina, che lo esegue da sé (BetFlag: __doPostBack)
+      eseguiJavascriptHref(el);
     }
+  }
+
+  /** Esegue nella pagina il codice di un link href="javascript:…". */
+  function eseguiJavascriptHref(el) {
+    const href = el.getAttribute('href') || '';
+    if (!/^javascript:/i.test(href)) return false;
+    let codice = href.replace(/^javascript:/i, '').trim();
+    try { codice = decodeURIComponent(codice); } catch (_) {}
+    if (!codice || codice === 'void(0)' || codice === 'void(0);') return false;
+    try {
+      const s = document.createElement('script');
+      s.textContent = codice;
+      (document.head || document.documentElement).appendChild(s);
+      s.remove();
+      return true;
+    } catch (e) { segnala('link javascript', e); return false; }
   }
 
   /** Sequenza completa di eventi che simula la digitazione utente. */
@@ -2128,7 +2147,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.58'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.59'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
