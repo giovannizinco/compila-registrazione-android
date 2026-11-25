@@ -2186,7 +2186,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.68'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.70'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
@@ -3012,6 +3012,40 @@
     catch (_) { return String(Date.now()); }
   }
 
+  /* Avanzamento automatico: 3 secondi di attesa (con conto alla rovescia sul pulsante) prima di
+     ogni "Avanti". Se la pagina si ricarica per passare allo step dopo, un segno in sessionStorage
+     fa ripartire il giro da solo. Toccando il pulsante durante l'attesa ci si ferma. */
+  const ATTESA_AVANTI_MS = 3000;
+  const WIZ_KEY = 'cr-wizard-auto';
+  const MAX_RIPRESE = 15;
+
+  function etichettaPulsante(testo) {
+    const btn = document.getElementById('cr-autofill-btn');
+    const lbl = btn && btn.querySelector('.cr-lbl');
+    if (!btn || !lbl) return;
+    btn.classList.toggle('cr-busy', !!testo);
+    lbl.textContent = testo || 'Compila Form';
+  }
+
+  function segnaRipresa() {
+    try {
+      const prec = JSON.parse(sessionStorage.getItem(WIZ_KEY) || 'null');
+      const riprese = prec && prec.scade > Date.now() ? (prec.riprese || 0) : 0;
+      sessionStorage.setItem(WIZ_KEY, JSON.stringify({ scade: Date.now() + 30000, riprese }));
+    } catch (_) {}
+  }
+  function togliRipresa() { try { sessionStorage.removeItem(WIZ_KEY); } catch (_) {} }
+
+  /** Attende ms millisecondi mostrando "testo N…"; false se l'utente ha fermato. */
+  async function contoAllaRovescia(testo, ms = ATTESA_AVANTI_MS) {
+    for (let s = Math.ceil(ms / 1000); s > 0; s--) {
+      if (window.__crStop) return false;
+      etichettaPulsante(`${testo} ${s}… (tocca per fermare)`);
+      await sleep(1000);
+    }
+    return !window.__crStop;
+  }
+
   /** Compila lo step; se l'avanzamento automatico è attivo prosegue da solo (solo nel frame principale). */
   async function runOrWizard() {
     let auto = true;
@@ -3024,6 +3058,7 @@
 
   async function runWizard(maxPassi = 12) {
     let filled = 0, passi = 0, motivo = '', ultimo = {}, schedeOk = 0;
+    window.__crStop = false;
     const scadenza = Date.now() + 180000; // mai più di tre minuti filati: meglio fermarsi e dirlo
     for (let i = 0; i <= maxPassi; i++) {
       if (Date.now() > scadenza) { motivo = 'tempo scaduto: controlla la pagina e rilancia'; break; }
@@ -3045,6 +3080,11 @@
       let btn = trovaAvanti();
       for (let k = 0; !btn && k < 4; k++) { await sleep(1500); btn = trovaAvanti(); }
       if (!btn) { motivo = "non c'è un \"Avanti\" da premere: siamo all'ultimo passo"; break; }
+      if (!(await contoAllaRovescia('Avanti tra'))) { motivo = 'fermato da te'; break; }
+      // ricontrolla: nei 3 secondi la pagina può essere cambiata
+      if (!isVisible(btn) || btn.disabled) { btn = trovaAvanti(); if (!btn) { motivo = '"Avanti" non più disponibile'; break; } }
+      etichettaPulsante('Avanti →');
+      segnaRipresa(); // se la pagina si ricarica, il giro riparte da solo
       const prima = firmaStep();
       console.log('[Compila Registrazione] avanti →', norm(btn.innerText || btn.value || ''));
       realClick(btn);
@@ -3055,8 +3095,12 @@
         if (firmaStep() !== prima) { cambiato = true; break; }
       }
       if (!cambiato) { motivo = 'la pagina non è cambiata dopo "Avanti"'; break; }
+      etichettaPulsante('Compilo…');
       await sleep(600);
     }
+    togliRipresa();
+    window.__crStop = false;
+    etichettaPulsante(null);
     const nota = (passi ? ` · ${passi} step avanzati` : '') + (schedeOk ? ` · ${schedeOk} schede completate ✔` : '');
     return {
       ...ultimo, filled, passi, motivo, wizard: true,
@@ -3230,7 +3274,11 @@
     const btn = document.createElement('button');
     btn.id = 'cr-autofill-btn';
     btn.type = 'button';
-    btn.textContent = '⚡ Compila Form';
+    // Pulsante compatto: una "C" tonda; al passaggio del mouse si allarga e mostra l'etichetta
+    const ico = document.createElement('span'); ico.className = 'cr-ico'; ico.textContent = 'C';
+    const lbl = document.createElement('span'); lbl.className = 'cr-lbl'; lbl.textContent = 'Compila Form';
+    btn.append(ico, lbl);
+    const setBusy = (on) => { btn.classList.toggle('cr-busy', on); lbl.textContent = on ? 'Compilo…' : 'Compila Form'; };
     btn.title = 'Compila automaticamente i campi di registrazione';
     try { btn.dataset.ext = chrome.runtime.id; btn.dataset.ver = chrome.runtime.getManifest().version; } catch (_) {}
     btn.addEventListener('click', async (e) => {
@@ -3251,20 +3299,42 @@
         showTextPanel(res && res.dump ? res.dump : dumpFields());
         return;
       }
-      btn.disabled = true; btn.textContent = '⏳ Compilo…';
+      if (btn.classList.contains('cr-busy')) {   // già in corsa: un tocco la ferma
+        window.__crStop = true; togliRipresa(); setBusy(false); lbl.textContent = 'Fermo ✋';
+        setTimeout(() => { if (!btn.classList.contains('cr-busy')) lbl.textContent = 'Compila Form'; }, 1500);
+        return;
+      }
+      setBusy(true);
       try {
         // Passa dal service worker: compila in TUTTI i frame (anche iframe cross-origin)
         await chrome.runtime.sendMessage({ type: 'RUN_ALL' }); // il toast arriva via AUTOFILL_TOAST
       } catch (err) {
         // Service worker non raggiungibile (es. estensione appena ricaricata): compila almeno questo frame
         showResultToast(await runOrWizard());
-      } finally { btn.disabled = false; btn.textContent = '⚡ Compila Form'; }
+      } finally { setBusy(false); }
     });
     document.documentElement.appendChild(btn);
   }
 
   // Il pulsante viene (re)iniettato se la SPA sostituisce il body
   injectButton();
+
+  // Ripresa dell'avanzamento automatico dopo un "Avanti" che ha ricaricato la pagina
+  (async () => {
+    if (window !== window.top) return;
+    let stato = null;
+    try { stato = JSON.parse(sessionStorage.getItem(WIZ_KEY) || 'null'); } catch (_) {}
+    if (!stato || !(stato.scade > Date.now())) { togliRipresa(); return; }
+    if ((stato.riprese || 0) >= MAX_RIPRESE) { togliRipresa(); return; }
+    try { sessionStorage.setItem(WIZ_KEY, JSON.stringify({ scade: Date.now() + 30000, riprese: (stato.riprese || 0) + 1 })); } catch (_) {}
+    if (document.readyState !== 'complete') await new Promise((r) => window.addEventListener('load', r, { once: true }));
+    window.__crStop = false;
+    if (!(await contoAllaRovescia('Riprendo tra'))) { togliRipresa(); etichettaPulsante(null); return; }
+    etichettaPulsante('Compilo…');
+    try { await chrome.runtime.sendMessage({ type: 'RUN_ALL' }); }
+    catch (_) { showResultToast(await runOrWizard()); }
+    etichettaPulsante(null);
+  })();
   new MutationObserver(() => { if (!document.getElementById('cr-autofill-btn')) injectButton(); })
     .observe(document.documentElement, { childList: true });
 

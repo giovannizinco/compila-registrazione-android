@@ -4,33 +4,78 @@
 #cr-autofill-btn {
   all: initial !important;
   position: fixed !important;
-  right: 20px !important;
-  bottom: 20px !important;
+  right: 18px !important;
+  bottom: 18px !important;
   z-index: 2147483647 !important;
-  padding: 12px 18px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  height: 40px !important;
+  min-width: 40px !important;
+  padding: 0 !important;
   border: 0 !important;
   border-radius: 999px !important;
-  background: linear-gradient(135deg, #2563eb, #7c3aed) !important;
+  background: linear-gradient(135deg, #004DFF, #750787) !important;
   color: #fff !important;
-  font: 600 14px/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif !important;
-  letter-spacing: .2px !important;
+  font: 700 14px/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif !important;
   cursor: pointer !important;
-  box-shadow: 0 8px 24px rgba(37, 99, 235, .35) !important;
-  transition: transform .15s ease, box-shadow .15s ease, opacity .15s ease !important;
+  box-shadow: 0 6px 18px rgba(80, 20, 160, .35), inset 0 0 0 2px rgba(255, 255, 255, .18) !important;
+  opacity: .85 !important;
+  transition: opacity .15s ease, box-shadow .15s ease, transform .15s ease !important;
   user-select: none !important;
+  overflow: hidden !important;
 }
 
-#cr-autofill-btn:hover {
-  transform: translateY(-2px) !important;
-  box-shadow: 0 12px 28px rgba(37, 99, 235, .45) !important;
+#cr-autofill-btn .cr-ico {
+  all: initial !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex: 0 0 40px !important;
+  width: 40px !important;
+  height: 40px !important;
+  color: #fff !important;
+  font: 800 18px/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif !important;
+  cursor: pointer !important;
+}
+
+#cr-autofill-btn .cr-lbl {
+  all: initial !important;
+  display: inline-block !important;
+  max-width: 0 !important;
+  opacity: 0 !important;
+  overflow: hidden !important;
+  white-space: nowrap !important;
+  color: #fff !important;
+  font: 600 13px/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif !important;
+  cursor: pointer !important;
+  transition: max-width .2s ease, opacity .15s ease, padding .2s ease !important;
+}
+
+/* Al passaggio del mouse (o durante la compilazione) si allarga e mostra l'etichetta */
+#cr-autofill-btn:hover,
+#cr-autofill-btn:focus-visible,
+#cr-autofill-btn.cr-busy {
+  opacity: 1 !important;
+  box-shadow: 0 10px 26px rgba(80, 20, 160, .45), inset 0 0 0 2px rgba(255, 255, 255, .22) !important;
+}
+
+#cr-autofill-btn:hover .cr-lbl,
+#cr-autofill-btn:focus-visible .cr-lbl,
+#cr-autofill-btn.cr-busy .cr-lbl {
+  max-width: 140px !important;
+}
+
+#cr-autofill-btn.cr-busy .cr-lbl {
+  max-width: 280px !important;
+  opacity: 1 !important;
+  padding-right: 16px !important;
 }
 
 #cr-autofill-btn:active {
-  transform: translateY(0) scale(.98) !important;
+  transform: scale(.96) !important;
 }
 
 #cr-autofill-btn:disabled {
-  opacity: .7 !important;
   cursor: progress !important;
 }
 
@@ -38,7 +83,7 @@
   all: initial !important;
   position: fixed !important;
   right: 20px !important;
-  bottom: 72px !important;
+  bottom: 68px !important;
   z-index: 2147483647 !important;
   max-width: 320px !important;
   padding: 10px 14px !important;
@@ -69,9 +114,15 @@
   #cr-autofill-btn {
     right: 12px !important;
     bottom: 12px !important;
-    padding: 14px 20px !important;
-    font-size: 16px !important;
-    box-shadow: 0 6px 18px rgba(37, 99, 235, .45) !important;
+    height: 46px !important;
+    min-width: 46px !important;
+  }
+
+  #cr-autofill-btn .cr-ico {
+    flex-basis: 46px !important;
+    width: 46px !important;
+    height: 46px !important;
+    font-size: 20px !important;
   }
 
   #cr-autofill-toast {
