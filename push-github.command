@@ -3,9 +3,9 @@
 # Con l'argomento "auto" non aspetta Invio alla fine (lo usa build-apk.command).
 cd "$(dirname "$0")" || exit 1
 REPO="https://github.com/giovannizinco/compila-registrazione-android.git"
-EST="$HOME/Downloads/autofill-registrazione"
-APP="$HOME/Downloads/CompilaRegistrazione"
-APK="$HOME/Downloads/CompilaRegistrazione.apk"
+EST="$HOME/Developer/compila-registrazione/autofill-registrazione"
+APP="$HOME/Developer/compila-registrazione/CompilaRegistrazione"
+APK="$HOME/Developer/compila-registrazione/CompilaRegistrazione.apk"
 
 command -v git >/dev/null || { echo "Git non è installato. Esegui: xcode-select --install"; read -p "Invio per chiudere"; exit 1; }
 
