@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Message
 import android.view.View
+import android.view.KeyEvent
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.webkit.*
@@ -69,11 +70,22 @@ class MainActivity : AppCompatActivity() {
         progress = findViewById(R.id.progress)
         contatore = findViewById(R.id.btnTabs)
 
-        urlBar.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_DONE) {
-                web.loadUrl(normalizeUrl(urlBar.text.toString())); web.requestFocus(); true
+        // Barra dell'indirizzo come in Chrome: qualunque conferma la apre — "Vai", "Fatto", "Cerca"
+        // della tastiera del telefono e anche il tasto Invio di una tastiera fisica / del PC
+        // (che arriva come evento di tasto, senza azione: prima veniva ignorato)
+        urlBar.setOnEditorActionListener { _, actionId, event ->
+            val invio = event != null && event.keyCode == KeyEvent.KEYCODE_ENTER
+            if (invio && event!!.action != KeyEvent.ACTION_DOWN) return@setOnEditorActionListener true
+            if (invio || actionId != EditorInfo.IME_ACTION_NONE) { apriIndirizzo(); true } else false
+        }
+        urlBar.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+                if (event.action == KeyEvent.ACTION_DOWN) apriIndirizzo()
+                true
             } else false
         }
+        // Toccando la barra si seleziona tutto l'indirizzo, così si riscrive subito
+        urlBar.setSelectAllOnFocus(true)
 
         findViewById<ImageButton>(R.id.btnBack).setOnClickListener { if (web.canGoBack()) web.goBack() }
         findViewById<ImageButton>(R.id.btnReload).setOnClickListener { web.reload() }
@@ -392,6 +404,17 @@ class MainActivity : AppCompatActivity() {
     /* ------------------------------------------------------------------ */
     /*  Motore e comandi                                                   */
     /* ------------------------------------------------------------------ */
+
+    /** Apre quello che c'è scritto nella barra (indirizzo o ricerca Google) e chiude la tastiera. */
+    private fun apriIndirizzo() {
+        val testo = urlBar.text.toString()
+        if (testo.isBlank()) return
+        web.loadUrl(normalizeUrl(testo))
+        urlBar.clearFocus()
+        web.requestFocus()
+        getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+            ?.hideSoftInputFromWindow(urlBar.windowToken, 0)
+    }
 
     /** Sito + percorso, senza parametri (possono contenere dati personali o chiavi). */
     private fun percorso(u: Uri): String = "${u.host ?: ""}${u.path ?: ""}"

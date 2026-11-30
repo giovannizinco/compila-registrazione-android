@@ -37,6 +37,8 @@
             android:hint="@string/indirizzo"
             android:imeOptions="actionGo"
             android:inputType="textUri"
+            android:singleLine="true"
+            android:selectAllOnFocus="true"
             android:maxLines="1"
             android:textSize="14sp"
             android:autofillHints="" />
