@@ -65,6 +65,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Sito + percorso, senza parametri (possono contenere dati personali o chiavi). */
+    private fun percorso(u: Uri): String = "${u.host ?: ""}${u.path ?: ""}"
+
     private fun normalizeUrl(raw: String): String {
         val t = raw.trim()
         if (t.isEmpty()) return homePage
@@ -113,12 +116,18 @@ class MainActivity : AppCompatActivity() {
                     val msg = "caricamento fallito: ${error.description} (${request.url})"
                     Diagnostica.aggiungi(this@MainActivity, msg)
                     Toast.makeText(this@MainActivity, "⚠ ${error.description}", Toast.LENGTH_LONG).show()
+                } else if (request.method != "GET") {
+                    // invii in background (caricamento documenti, moduli): se cadono lo si scrive nel registro
+                    Diagnostica.aggiungi(this@MainActivity, "invio ${request.method} fallito: ${error.description} (${percorso(request.url)})")
                 }
             }
 
             override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
                 if (request.isForMainFrame) {
                     Diagnostica.aggiungi(this@MainActivity, "errore ${response.statusCode} su ${request.url}")
+                } else if (request.method != "GET" || response.statusCode == 413) {
+                    // es. 413 = file troppo grande per il sito, 403/500 = invio rifiutato dal server
+                    Diagnostica.aggiungi(this@MainActivity, "risposta ${response.statusCode} a ${request.method} ${percorso(request.url)}")
                 }
             }
 
