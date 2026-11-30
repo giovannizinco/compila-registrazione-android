@@ -118,6 +118,12 @@
 
   function isFillable(el) {
     if (inBannerCookie(el)) return false;
+    // ng-select con ricerca: si compila il suo campo di ricerca, non anche il riquadro intorno
+    if (el.tagName !== 'INPUT' && el.closest && el.closest('.ng-select')) {
+      const box = el.closest('.ng-select');
+      const cerca = box.querySelector('input:not([readonly])');
+      if (cerca && cerca !== el && box.classList.contains('ng-select-searchable')) return false;
+    }
     if (el.disabled) return false;
     if (el.readOnly && !isCustomSelectToggle(el)) return false;
     const tag = el.tagName;
@@ -339,6 +345,36 @@
   }
 
   function labelTextFor(el) {
+    const testo = labelTextFor0(el);
+    if (testo && testo.trim()) return testo;
+    // Tendine ng-select & co.: la parte cliccabile è un <div role=combobox> senza etichetta propria;
+    // l'etichetta punta all'input interno (labelForId) o sta subito sopra il componente
+    try {
+      const box = contenitoreTendina(el) || (el.closest && el.closest('ng-select, .ng-select'));
+      if (box && box !== el) {
+        const interno = box.querySelector('input[id]');
+        if (interno && interno !== el) {
+          const l = el.getRootNode().querySelector(`label[for="${CSS.escape(interno.id)}"]`);
+          if (l && (l.textContent || '').trim()) return l.textContent.trim();
+        }
+        const lb = box.getAttribute('aria-labelledby') || (el.getAttribute && el.getAttribute('aria-labelledby'));
+        if (lb) {
+          const t = lb.split(/\s+/).map((id) => document.getElementById(id)?.textContent || '').join(' ').trim();
+          if (t) return t;
+        }
+        for (let n = box, i = 0; n && i < 3; n = n.parentElement, i++) {
+          const prima = n.previousElementSibling;
+          if (prima && /^(LABEL|SPAN|P|DIV|LEGEND|H\d)$/.test(prima.tagName) && !prima.querySelector('input, select, textarea, ng-select')) {
+            const t = (prima.textContent || '').trim();
+            if (t && t.length <= 60) return t;
+          }
+        }
+      }
+    } catch (_) {}
+    return testo;
+  }
+
+  function labelTextFor0(el) {
     const parts = [];
     const doc = el.getRootNode();
 
@@ -2106,10 +2142,80 @@
     return Boolean(el.value) && norm(el.value).includes(nc.slice(0, 3));
   }
 
+  /** Quanto una voce di menu somiglia al valore cercato (0 = per niente). */
+  function somiglianza(testoVoce, cand) {
+    const t = norm(testoVoce), n = norm(cand);
+    if (!t || !n) return 0;
+    if (t === n || looseEquals(testoVoce, cand)) return 100;
+    // "COMUNE" per "Comune di Malo", "CARTA DI IDENTITA'" per "Carta d'identità"
+    if (t.startsWith(n + ' ') || n.startsWith(t + ' ')) return 80;
+    const parole = (x) => x.split(/[^a-z0-9]+/).filter((w) => w.length > 2);
+    const pt = parole(t), pn = parole(n);
+    if (pn.length && pn.every((w) => pt.includes(w))) return 60;
+    if (pt.length && pt.every((w) => pn.includes(w))) return 50;
+    return 0;
+  }
+
+  /**
+   * Tendine SENZA ricerca (ng-select con searchable=false e simili): il loro input non accetta testo,
+   * la lista compare solo aprendole. Si aprono, si sceglie la voce più simile, si richiudono.
+   * (Sportium, Betwin360: "Tipo documento", "Rilasciato da")
+   */
+  async function sceltaDaTendinaChiusa(el, box, def, value) {
+    const cands = candidatesFor(def, value).filter((c) => c !== '__FIRST_OPTION__');
+    const apri = box.querySelector('.ng-select-container, .select2-selection, .vs__dropdown-toggle, .ant-select-selector, .choices__inner, .ts-control') || box;
+    const voci = () => {
+      const proprie = Array.from(box.querySelectorAll('.ng-option, .select2-results__option, .vs__dropdown-option, .ant-select-item-option, .choices__item--choice, .ts-dropdown .option'));
+      const lista = proprie.length ? proprie : findDropdownOptions(el);
+      return vociVere(lista.filter((o) => (o.textContent || '').trim()));
+    };
+    const aperta = () => box.classList.contains('ng-select-opened') || el.getAttribute('aria-expanded') === 'true' || voci().length > 0;
+    for (let tentativo = 0; tentativo < 2; tentativo++) {
+      if (!aperta()) realClick(apri);
+      let opts = [];
+      for (let w = 0; w < 12; w++) { opts = voci(); if (opts.length) break; await sleep(250); }
+      if (!opts.length) continue;
+      let pick = null, meglio = 0;
+      for (const c of cands) {
+        for (const o of opts) {
+          const p = somiglianza(o.textContent, c);
+          if (p > meglio) { meglio = p; pick = o; }
+        }
+        if (meglio >= 80) break;
+      }
+      if (pick && meglio >= 50) {
+        pick.scrollIntoView?.({ block: 'nearest' });
+        realClick(pick);
+        await sleep(200);
+        if (tendinaHaValore(el)) { chiudiTendina(el, box); return true; }
+      }
+      chiudiTendina(el, box);
+      break;
+    }
+    markManual(el, nomeBreve(el) || (def && def.key) || 'scelta dalla lista');
+    return false;
+  }
+
+  /** Chiude una tendina rimasta aperta (le altre si aprirebbero sopra: "MALO (VI)" sotto il tipo documento). */
+  function chiudiTendina(el, box) {
+    try {
+      fire(el, 'keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27 });
+      if (box && box.classList.contains('ng-select-opened')) {
+        el.blur?.();
+        fire(el, 'blur');
+      }
+    } catch (_) {}
+  }
+
   /** Gestione combobox / autocomplete custom (div, ul, datalist...). */
   async function fillCombobox(el, def, value) {
+    const box0 = contenitoreTendina(el);
+    // Tendina senza ricerca: l'input è di sola lettura, si apre e si sceglie dall'elenco
+    if (box0 && (el.readOnly || (box0.classList.contains('ng-select') && !box0.classList.contains('ng-select-searchable')))) {
+      return sceltaDaTendinaChiusa(el, box0, def, value);
+    }
     const cands = candidatesFor(def, value);
-    const conRicerca = Boolean(contenitoreTendina(el));
+    const conRicerca = Boolean(box0);
     for (const c of cands) {
       const nc = norm(c);
       setTextValueNoBlur(el, c);
@@ -2134,7 +2240,7 @@
           pick.scrollIntoView?.({ block: 'nearest' });
           realClick(pick);
           await sleep(200);
-          if (sceltaFatta(el, nc)) { if (!conRicerca) { fire(el, 'change'); } return true; }
+          if (sceltaFatta(el, nc)) { if (!conRicerca) { fire(el, 'change'); } else chiudiTendina(el, contenitoreTendina(el)); return true; }
           // ng-select sceglie anche con Invio sulla voce evidenziata
           try { pick.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); } catch (_) {}
           fire(el, 'keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13 });
@@ -2241,6 +2347,13 @@
       }
       if (d.type === 'radio') return fillRadio(el, def, value);
       if (el.__crWidgetSelect) return await fillWidgetSelect(el, def, value);
+      // ng-select & co. senza ricerca (input di sola lettura): si apre e si sceglie dall'elenco
+      {
+        const box = contenitoreTendina(el);
+        if (box && (el.readOnly || (box.classList.contains('ng-select') && !box.classList.contains('ng-select-searchable')))) {
+          return await sceltaDaTendinaChiusa(el, box, def, Array.isArray(value) ? value : [value]);
+        }
+      }
       if (isCustomSelectToggle(el)) return await fillCustomSelectToggle(el, def, value);
       if (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !el.isContentEditable && el.getAttribute('role') === 'combobox') {
         return await fillWidgetCombobox(el, def, value);
@@ -2282,7 +2395,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.76'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.77'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {

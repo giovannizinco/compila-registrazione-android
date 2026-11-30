@@ -11,8 +11,8 @@ android {
         applicationId = "it.andrea.compilaregistrazione"
         minSdk = 26
         targetSdk = 34
-        versionCode = 11976
-        versionName = "1.9.76"
+        versionCode = 11977
+        versionName = "1.9.77"
     }
 
     buildTypes {
