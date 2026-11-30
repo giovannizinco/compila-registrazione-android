@@ -146,7 +146,7 @@ function renderHistory(list) {
     host.lastChild.textContent = fmtDate(e.date);
     div.appendChild(host);
 
-    const mkRow = (label, value, secret) => {
+    const mkRow = (label, value, secret, campo) => {
       const l = document.createElement('div');
       const code = document.createElement('code');
       code.textContent = secret ? '••••••••••' : value;
@@ -156,17 +156,27 @@ function renderHistory(list) {
       btns.className = 'btns';
       if (secret) {
         const eye = document.createElement('button'); eye.type = 'button'; eye.textContent = '👁';
+        eye.title = 'Mostra / nascondi';
         eye.onclick = () => { code.textContent = code.textContent.startsWith('•') ? value : '••••••••••'; };
         btns.appendChild(eye);
       }
       const cp = document.createElement('button'); cp.type = 'button'; cp.textContent = '📋';
+      cp.title = 'Copia';
       cp.onclick = () => copyText(value, cp);
       btns.appendChild(cp);
+      // ✏ Modifica: per esempio la password cambiata sul sito. Si salva nella cronologia, e la
+      // prossima compilazione su quel sito usa quella nuova.
+      if (campo) {
+        const ed = document.createElement('button'); ed.type = 'button'; ed.textContent = '✏';
+        ed.title = 'Modifica';
+        ed.onclick = () => modificaVoce(e, campo, label, value, l, btns);
+        btns.appendChild(ed);
+      }
       div.append(l, btns);
     };
-    if (e.nickname) mkRow('Nick', e.nickname, false);
-    if (e.password) mkRow('Pwd', e.password, true);
-    if (e.email) mkRow('Email', e.email, false);
+    if (e.nickname) mkRow('Nick', e.nickname, false, 'nickname');
+    if (e.password) mkRow('Pwd', e.password, true, 'password');
+    if (e.email) mkRow('Email', e.email, false, 'email');
     // Domande segrete: possono essere più d'una, per esempio "che squadra tifi"
     (e.domande || []).forEach((d, i) => {
       const etichetta = d.domanda ? d.domanda.replace(/\s+/g, ' ').slice(0, 28) : `Risposta ${i + 1}`;
@@ -185,6 +195,36 @@ function renderHistory(list) {
     div.appendChild(del);
     box.appendChild(div);
   });
+}
+
+/** Modifica in linea di un dato della cronologia (nick, password, email) di una registrazione. */
+function modificaVoce(voce, campo, label, valore, riga, btns) {
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.value = valore;
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  input.style.cssText = 'width:100%;box-sizing:border-box;font:13px ui-monospace,Menlo,monospace;padding:6px 8px;margin-top:2px';
+  const salva = document.createElement('button'); salva.type = 'button'; salva.textContent = '✓ Salva';
+  const annulla = document.createElement('button'); annulla.type = 'button'; annulla.textContent = 'Annulla';
+  riga.replaceChildren(`${label}: `, input);
+  btns.replaceChildren(salva, annulla);
+  input.focus(); input.select();
+  annulla.onclick = async () => renderHistory((await chrome.storage.local.get(HISTORY_KEY))[HISTORY_KEY] || []);
+  const conferma = async () => {
+    const nuovo = input.value.trim();
+    if (!nuovo) { input.focus(); return; }
+    const res = await chrome.storage.local.get(HISTORY_KEY);
+    const lista = res[HISTORY_KEY] || [];
+    const i = lista.findIndex((x) => (voce.id ? x.id === voce.id : (x.host === voce.host && x.date === voce.date)));
+    if (i < 0) { showStatus('Registrazione non trovata', 'err'); return; }
+    lista[i] = { ...lista[i], [campo]: nuovo, modificato: new Date().toISOString() };
+    await chrome.storage.local.set({ [HISTORY_KEY]: lista });
+    renderHistory(lista);
+    showStatus(campo === 'password' ? '✔ Password aggiornata' : '✔ Salvato', 'ok');
+  };
+  salva.onclick = conferma;
+  input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); conferma(); } if (ev.key === 'Escape') annulla.onclick(); });
 }
 
 async function exportCsv() {
