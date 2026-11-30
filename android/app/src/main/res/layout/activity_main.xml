@@ -40,6 +40,21 @@
             android:maxLines="1"
             android:textSize="14sp"
             android:autofillHints="" />
+
+        <!-- Contatore delle schede, come il quadratino di Chrome: toccalo per vederle tutte -->
+        <TextView
+            android:id="@+id/btnTabs"
+            android:layout_width="30dp"
+            android:layout_height="30dp"
+            android:layout_marginStart="6dp"
+            android:layout_marginEnd="4dp"
+            android:background="@drawable/contatore_schede"
+            android:gravity="center"
+            android:text="1"
+            android:textColor="#111827"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:contentDescription="@string/schede" />
     </LinearLayout>
 
     <ProgressBar
@@ -50,8 +65,9 @@
         android:max="100"
         android:visibility="gone" />
 
-    <WebView
-        android:id="@+id/web"
+    <!-- Qui dentro stanno le schede: una WebView per scheda, visibile solo quella attiva -->
+    <FrameLayout
+        android:id="@+id/schede"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1" />

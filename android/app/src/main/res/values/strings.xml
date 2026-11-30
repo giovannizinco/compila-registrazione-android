@@ -6,4 +6,5 @@
     <string name="indirizzo">Indirizzo del sito</string>
     <string name="indietro">Indietro</string>
     <string name="ricarica">Ricarica</string>
+    <string name="schede">Schede aperte</string>
 </resources>

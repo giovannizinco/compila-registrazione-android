@@ -1,34 +1,43 @@
 package it.andrea.compilaregistrazione
 
+import android.Manifest
 import android.app.Activity
+import android.app.DownloadManager
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
+import android.os.Message
 import android.view.View
+import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.webkit.*
 import android.widget.*
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import android.Manifest
-import android.app.DownloadManager
-import android.content.pm.PackageManager
-import android.os.Environment
-import android.os.Message
-import android.view.ViewGroup
-import android.webkit.URLUtil
+import org.json.JSONArray
 
 /**
- * Browser minimo con dentro il motore dell'estensione: si naviga sul sito del bookmaker,
+ * Browser con dentro il motore dell'estensione: si naviga sul sito del bookmaker,
  * si tocca ⚡ e il form di registrazione viene compilato con i dati salvati nel profilo.
+ *
+ * Si comporta il più possibile come Chrome per Android:
+ *  - più schede (contatore in alto; i link "nuova scheda" e window.open aprono una scheda vera);
+ *  - ai siti si presenta come Chrome mobile (user agent, client hints, niente X-Requested-With);
+ *  - le schede sopravvivono se Android chiude l'app in background;
+ *  - download nella cartella Download, permessi di posizione e fotocamera chiesti come Chrome.
  *
  * Il motore è lo stesso file content.js dell'estensione Chrome, caricato dagli asset e
  * iniettato in ogni pagina insieme a shim.js (che ricrea le API chrome.*).
  */
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var web: WebView
+    private lateinit var contenitore: FrameLayout
     private lateinit var urlBar: EditText
     private lateinit var progress: ProgressBar
+    private lateinit var contatore: TextView
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
 
     private val fileChooserCode = 1001
@@ -36,10 +45,14 @@ class MainActivity : AppCompatActivity() {
     private val prefs by lazy { getSharedPreferences("browser", MODE_PRIVATE) }
     private var ultimoIndietro = 0L
 
-    // Finestre aperte dal sito (nuova scheda, popup di pagamento/accesso): si aprono SOPRA la pagina,
-    // come una scheda di Chrome, invece di sostituirla
-    private var popup: WebView? = null
-    private var popupBox: LinearLayout? = null
+    /** Le schede aperte, in ordine; "attiva" è quella sullo schermo. */
+    private val schede = mutableListOf<WebView>()
+    private var attiva = 0
+    /** Scheda → scheda che l'ha aperta (Indietro sulla nuova scheda torna lì, come Chrome). */
+    private val apertaDa = mutableMapOf<WebView, WebView>()
+
+    /** La scheda attiva: tutto il resto dell'app (Compila, Importa…) lavora su questa. */
+    private val web: WebView get() = schede[attiva]
 
     // Richieste di posizione / fotocamera in attesa della risposta di Android
     private var geoAttesa: Pair<String, GeolocationPermissions.Callback>? = null
@@ -51,20 +64,20 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        web = findViewById(R.id.web)
+        contenitore = findViewById(R.id.schede)
         urlBar = findViewById(R.id.urlBar)
         progress = findViewById(R.id.progress)
-
-        setupWebView()
+        contatore = findViewById(R.id.btnTabs)
 
         urlBar.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_DONE) {
-                web.loadUrl(normalizeUrl(urlBar.text.toString())); true
+                web.loadUrl(normalizeUrl(urlBar.text.toString())); web.requestFocus(); true
             } else false
         }
 
         findViewById<ImageButton>(R.id.btnBack).setOnClickListener { if (web.canGoBack()) web.goBack() }
         findViewById<ImageButton>(R.id.btnReload).setOnClickListener { web.reload() }
+        contatore.setOnClickListener { mostraSchede() }
         findViewById<Button>(R.id.btnProfile).setOnClickListener {
             startActivity(Intent(this, ProfileActivity::class.java))
         }
@@ -73,32 +86,145 @@ class MainActivity : AppCompatActivity() {
         // Tenendo premuto ⚡ si apre il registro dei problemi
         findViewById<Button>(R.id.btnFill).setOnLongClickListener { mostraDiagnostica(); true }
 
-        // Come Chrome: si riparte da dove eri rimasto. Se Android aveva chiuso l'app per liberare
-        // memoria (mentre leggevi un SMS o sceglievi una foto) si ripristina anche la cronologia;
-        // se l'app era stata chiusa del tutto si riapre almeno l'ultima pagina visitata.
-        val ripristinata = savedInstanceState?.let { web.restoreState(it) } != null
-        if (!ripristinata) {
-            val ultimo = savedInstanceState?.getString("url") ?: prefs.getString("ultimoUrl", null)
-            web.loadUrl(ultimo?.takeIf { it.startsWith("http") } ?: homePage)
+        ripristinaSchede(savedInstanceState)
+    }
+
+    /* ------------------------------------------------------------------ */
+    /*  Schede                                                             */
+    /* ------------------------------------------------------------------ */
+
+    /**
+     * Come Chrome si riparte da dove eri: se Android aveva chiuso l'app per liberare memoria si
+     * ripristinano tutte le schede con la loro cronologia; se l'app era stata chiusa del tutto si
+     * riaprono gli indirizzi delle schede che avevi.
+     */
+    private fun ripristinaSchede(stato: Bundle?) {
+        val n = stato?.getInt("schede", 0) ?: 0
+        if (n > 0) {
+            for (i in 0 until n) {
+                val w = creaScheda()
+                val b = stato!!.getBundle("scheda_$i")
+                if (b == null || w.restoreState(b) == null) w.loadUrl(stato.getString("url_$i") ?: homePage)
+            }
+            mostra(stato!!.getInt("attiva", 0).coerceIn(0, schede.size - 1))
+            return
+        }
+        val salvate = try { JSONArray(prefs.getString("schedeUrl", "[]")) } catch (e: Exception) { JSONArray() }
+        val indirizzi = (0 until salvate.length()).map { salvate.optString(it) }.filter { it.startsWith("http") }
+        if (indirizzi.isEmpty()) {
+            val ultimo = prefs.getString("ultimoUrl", null)?.takeIf { it.startsWith("http") }
+            creaScheda().loadUrl(ultimo ?: homePage)
+            mostra(0)
+        } else {
+            indirizzi.forEach { creaScheda().loadUrl(it) }
+            mostra(prefs.getInt("schedaAttiva", 0).coerceIn(0, schede.size - 1))
         }
     }
 
-    /** Sito + percorso, senza parametri (possono contenere dati personali o chiavi). */
-    private fun percorso(u: Uri): String = "${u.host ?: ""}${u.path ?: ""}"
-
-    private fun normalizeUrl(raw: String): String {
-        val t = raw.trim()
-        if (t.isEmpty()) return homePage
-        return when {
-            t.startsWith("http://") || t.startsWith("https://") -> t
-            t.contains(" ") || !t.contains(".") -> "https://www.google.com/search?q=" + Uri.encode(t)
-            else -> "https://$t"
-        }
+    private fun salvaSchede() {
+        val arr = JSONArray()
+        schede.forEach { w -> (w.url ?: w.originalUrl)?.takeIf { it.startsWith("http") }?.let { arr.put(it) } }
+        prefs.edit()
+            .putString("schedeUrl", arr.toString())
+            .putInt("schedaAttiva", attiva)
+            .putString("ultimoUrl", web.url)
+            .apply()
     }
+
+    /** Crea una scheda nuova (non la mostra e non carica niente). */
+    private fun creaScheda(apertaDaScheda: WebView? = null): WebView {
+        val w = WebView(this)
+        configura(w)
+        w.visibility = View.GONE
+        contenitore.addView(w, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        schede.add(w)
+        if (apertaDaScheda != null) apertaDa[w] = apertaDaScheda
+        aggiornaContatore()
+        return w
+    }
+
+    private fun mostra(indice: Int) {
+        attiva = indice.coerceIn(0, schede.size - 1)
+        schede.forEachIndexed { i, w ->
+            w.visibility = if (i == attiva) View.VISIBLE else View.GONE
+            if (i == attiva) w.onResume() else w.onPause()
+        }
+        urlBar.setText(web.url ?: "")
+        progress.visibility = if (web.progress in 1..99) View.VISIBLE else View.GONE
+        aggiornaContatore()
+        salvaSchede()
+    }
+
+    private fun chiudiScheda(w: WebView) {
+        val i = schede.indexOf(w)
+        if (i < 0) return
+        val torna = apertaDa[w]?.takeIf { it in schede }
+        schede.removeAt(i)
+        apertaDa.remove(w)
+        apertaDa.entries.removeAll { it.value == w }
+        contenitore.removeView(w)
+        w.stopLoading(); w.destroy()
+        if (schede.isEmpty()) { creaScheda().loadUrl(homePage); mostra(0); return }
+        val nuova = when {
+            torna != null -> schede.indexOf(torna)
+            i <= attiva -> (attiva - 1).coerceAtLeast(0)
+            else -> attiva
+        }
+        mostra(nuova.coerceIn(0, schede.size - 1))
+    }
+
+    private fun nuovaScheda(url: String = homePage) {
+        creaScheda().loadUrl(url)
+        mostra(schede.size - 1)
+        urlBar.requestFocus(); urlBar.selectAll()
+    }
+
+    private fun aggiornaContatore() {
+        contatore.text = if (schede.size > 99) ":D" else schede.size.toString()
+    }
+
+    /** Elenco delle schede, come la panoramica di Chrome: tocca per aprire, ✕ per chiudere. */
+    private fun mostraSchede() {
+        val lista = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 8, 24, 8) }
+        var dialogo: AlertDialog? = null
+        schede.forEachIndexed { i, w ->
+            val riga = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, 12, 0, 12)
+                if (i == attiva) setBackgroundColor(0xFFE0E7FF.toInt())
+            }
+            val testo = TextView(this).apply {
+                val titolo = w.title?.takeIf { it.isNotBlank() } ?: "Nuova scheda"
+                val host = w.url?.let { Uri.parse(it).host } ?: ""
+                text = "$titolo\n$host"
+                textSize = 14f
+                maxLines = 2
+                setPadding(16, 0, 16, 0)
+                setOnClickListener { mostra(i); dialogo?.dismiss() }
+            }
+            val chiudi = Button(this).apply {
+                text = "✕"
+                setOnClickListener { chiudiScheda(w); dialogo?.dismiss(); if (schede.size > 1) mostraSchede() }
+            }
+            riga.addView(testo, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            riga.addView(chiudi, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            lista.addView(riga)
+        }
+        dialogo = AlertDialog.Builder(this)
+            .setTitle("Schede aperte: ${schede.size}")
+            .setView(ScrollView(this).apply { addView(lista) })
+            .setPositiveButton("＋ Nuova scheda") { _, _ -> nuovaScheda() }
+            .setNegativeButton("Chiudi elenco", null)
+            .show()
+    }
+
+    /* ------------------------------------------------------------------ */
+    /*  Configurazione di una scheda                                       */
+    /* ------------------------------------------------------------------ */
 
     @Suppress("SetJavaScriptEnabled")
-    private fun setupWebView() {
-        with(web.settings) {
+    private fun configura(w: WebView) {
+        with(w.settings) {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
@@ -111,33 +237,37 @@ class MainActivity : AppCompatActivity() {
             setSupportMultipleWindows(true)      // nuove schede/popup: vedi onCreateWindow
             setGeolocationEnabled(true)
             // Senza questo i siti vedono una WebView ("wv") e servono la versione desktop,
-            // o la bloccano del tutto: ci presentiamo come Chrome su Android.
+            // o la bloccano del tutto: ci presentiamo come Chrome su Android (cellulare).
             userAgentString = userAgentString
                 .replace("; wv", "")
                 .replace(Regex("Version/[0-9.]+ "), "")
         }
-        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
-        ComeChrome.applica(web)                  // niente X-Requested-With, client hints da Chrome
-        web.addJavascriptInterface(JsBridge(this), "CRBridge")
-        web.setDownloadListener { url, ua, disp, mime, _ -> scarica(url, ua, disp, mime) }
+        CookieManager.getInstance().setAcceptThirdPartyCookies(w, true)
+        ComeChrome.applica(w)                    // niente X-Requested-With, client hints da Chrome
+        w.addJavascriptInterface(JsBridge(this), "CRBridge")   // un ponte per scheda: i trasferimenti a pezzi non si mescolano
+        w.setDownloadListener { url, ua, disp, mime, _ -> scarica(url, ua, disp, mime) }
 
-        web.webViewClient = object : WebViewClient() {
+        w.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                if (view === web) urlBar.setText(url)
+            }
+
             override fun onPageFinished(view: WebView, url: String) {
-                injectEngine()
+                injectEngine(view)
             }
 
             // Le SPA cambiano pagina senza ricaricare: reinietta quando cambia l'indirizzo
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
-                urlBar.setText(url)
-                if (url.startsWith("http")) prefs.edit().putString("ultimoUrl", url).apply()
-                view.postDelayed({ injectEngine() }, 600)
+                if (view === web && !urlBar.hasFocus()) urlBar.setText(url)
+                if (url.startsWith("http")) salvaSchede()
+                view.postDelayed({ injectEngine(view) }, 600)
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (request.isForMainFrame) {
                     val msg = "caricamento fallito: ${error.description} (${request.url})"
                     Diagnostica.aggiungi(this@MainActivity, msg)
-                    Toast.makeText(this@MainActivity, "⚠ ${error.description}", Toast.LENGTH_LONG).show()
+                    if (view === web) Toast.makeText(this@MainActivity, "⚠ ${error.description}", Toast.LENGTH_LONG).show()
                 } else if (request.method != "GET") {
                     // invii in background (caricamento documenti, moduli): se cadono lo si scrive nel registro
                     Diagnostica.aggiungi(this@MainActivity, "invio ${request.method} fallito: ${error.description} (${percorso(request.url)})")
@@ -156,7 +286,21 @@ class MainActivity : AppCompatActivity() {
             // Il motore della pagina si è chiuso (memoria): invece di far chiudere l'app si ricarica
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                 Diagnostica.aggiungi(this@MainActivity, "la pagina si è bloccata (memoria): ricarico")
-                recreate()
+                val url = view.url
+                val i = schede.indexOf(view)
+                if (i >= 0) {
+                    val nuova = WebView(this@MainActivity)
+                    configura(nuova)
+                    contenitore.removeView(view)
+                    contenitore.addView(nuova, i.coerceAtMost(contenitore.childCount),
+                        FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                    schede[i] = nuova
+                    apertaDa[view]?.let { apertaDa[nuova] = it }
+                    apertaDa.remove(view)
+                    view.destroy()
+                    nuova.loadUrl(url ?: homePage)
+                    mostra(attiva)
+                }
                 return true
             }
 
@@ -180,11 +324,26 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        web.webChromeClient = object : WebChromeClient() {
+        w.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView, newProgress: Int) {
+                if (view !== web) return
                 progress.progress = newProgress
                 progress.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
             }
+
+            override fun onReceivedTitle(view: WebView, title: String?) { salvaSchede() }
+
+            // window.open / link con target="_blank": scheda nuova, come Chrome
+            override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
+                val nuova = creaScheda(apertaDaScheda = view)
+                mostra(schede.size - 1)
+                (resultMsg.obj as WebView.WebViewTransport).webView = nuova
+                resultMsg.sendToTarget()
+                return true
+            }
+
+            // Il sito chiude la finestra che aveva aperto (window.close)
+            override fun onCloseWindow(window: WebView) { chiudiScheda(window) }
 
             override fun onConsoleMessage(cm: ConsoleMessage): Boolean {
                 android.util.Log.d("CompilaReg", "${cm.message()} (${cm.lineNumber()})")
@@ -193,16 +352,6 @@ class MainActivity : AppCompatActivity() {
                 }
                 return true
             }
-
-            // window.open / link con target="_blank": finestra sopra la pagina, chiudibile
-            override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
-                val nuova = apriPopup()
-                (resultMsg.obj as WebView.WebViewTransport).webView = nuova
-                resultMsg.sendToTarget()
-                return true
-            }
-
-            override fun onCloseWindow(window: WebView) { chiudiPopup() }
 
             // Il sito chiede la posizione: come Chrome, si chiede il permesso ad Android
             override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) {
@@ -240,23 +389,41 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /* ------------------------------------------------------------------ */
+    /*  Motore e comandi                                                   */
+    /* ------------------------------------------------------------------ */
+
+    /** Sito + percorso, senza parametri (possono contenere dati personali o chiavi). */
+    private fun percorso(u: Uri): String = "${u.host ?: ""}${u.path ?: ""}"
+
+    private fun normalizeUrl(raw: String): String {
+        val t = raw.trim()
+        if (t.isEmpty()) return homePage
+        return when {
+            t.startsWith("http://") || t.startsWith("https://") -> t
+            t.contains(" ") || !t.contains(".") -> "https://www.google.com/search?q=" + Uri.encode(t)
+            else -> "https://$t"
+        }
+    }
+
     /** Carica shim.js (API chrome.*) e content.js (motore) dentro la pagina aperta. */
-    private fun injectEngine() {
+    private fun injectEngine(w: WebView = web) {
         val js = StringBuilder()
         js.append(asset("shim.js")).append("\n;\n").append(asset("content.js"))
-        web.evaluateJavascript(js.toString(), null)
+        w.evaluateJavascript(js.toString(), null)
     }
 
     private fun compila() {
+        val w = web
         // Lo stesso comando di debug dell'estensione: fa partire la compilazione nella pagina
-        web.evaluateJavascript(
+        w.evaluateJavascript(
             "(function(){ if (!window.chrome || !window.chrome.__crShim) return 'no-engine';" +
                 " document.dispatchEvent(new CustomEvent('cr-autofill-cmd',{detail:'run'})); return 'ok'; })()"
         ) { res ->
             if (res != null && res.contains("no-engine")) {
-                injectEngine()
-                web.postDelayed({
-                    web.evaluateJavascript(
+                injectEngine(w)
+                w.postDelayed({
+                    w.evaluateJavascript(
                         "document.dispatchEvent(new CustomEvent('cr-autofill-cmd',{detail:'run'}))", null
                     )
                 }, 800)
@@ -266,19 +433,20 @@ class MainActivity : AppCompatActivity() {
 
     /** Legge i dati dalla pagina aperta (anche schede anagrafiche di sola lettura) e li salva nel profilo. */
     private fun importaDallaPagina() {
+        val w = web
         val vai = {
-            web.evaluateJavascript(
+            w.evaluateJavascript(
                 "document.dispatchEvent(new CustomEvent('cr-autofill-cmd',{detail:'scrape'}))", null
             )
         }
-        web.evaluateJavascript("!!(window.chrome && window.chrome.__crShim)") { res ->
-            if (res == "true") vai() else { injectEngine(); web.postDelayed({ vai() }, 800) }
+        w.evaluateJavascript("!!(window.chrome && window.chrome.__crShim)") { res ->
+            if (res == "true") vai() else { injectEngine(w); w.postDelayed({ vai() }, 800) }
         }
     }
 
     /** Registro dei problemi: errori della pagina, della rete e del motore. */
     private fun mostraDiagnostica() {
-        androidx.appcompat.app.AlertDialog.Builder(this)
+        AlertDialog.Builder(this)
             .setTitle("Diagnostica")
             .setMessage(Diagnostica.testo())
             .setPositiveButton("Chiudi", null)
@@ -289,51 +457,6 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "Copiato", Toast.LENGTH_SHORT).show()
             }
             .show()
-    }
-
-    /** Finestra aperta dal sito: occupa lo schermo sopra la pagina, con "✕ Chiudi" in alto. */
-    @Suppress("SetJavaScriptEnabled")
-    private fun apriPopup(): WebView {
-        chiudiPopup()
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xFFFFFFFF.toInt())
-            isClickable = true
-        }
-        val chiudi = Button(this).apply {
-            text = "✕  Chiudi questa finestra e torna alla pagina"
-            setOnClickListener { chiudiPopup() }
-        }
-        val w = WebView(this)
-        with(w.settings) {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            databaseEnabled = true
-            javaScriptCanOpenWindowsAutomatically = true
-            userAgentString = web.settings.userAgentString
-        }
-        CookieManager.getInstance().setAcceptThirdPartyCookies(w, true)
-        ComeChrome.applica(w)
-        w.setDownloadListener { url, ua, disp, mime, _ -> scarica(url, ua, disp, mime) }
-        w.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                !request.url.toString().startsWith("http")
-        }
-        w.webChromeClient = object : WebChromeClient() {
-            override fun onCloseWindow(window: WebView) { chiudiPopup() }
-        }
-        box.addView(chiudi, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        box.addView(w, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        addContentView(box, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        popup = w; popupBox = box
-        return w
-    }
-
-    private fun chiudiPopup() {
-        val box = popupBox ?: return
-        popup?.let { it.stopLoading(); it.destroy() }
-        (box.parent as? ViewGroup)?.removeView(box)
-        popup = null; popupBox = null
     }
 
     /** Download (contratti, ricevute in PDF): come Chrome, finiscono nella cartella Download. */
@@ -370,12 +493,15 @@ class MainActivity : AppCompatActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         val ok = grantResults.isNotEmpty() && grantResults.any { it == PackageManager.PERMISSION_GRANTED }
-        when (requestCode) {
-            codiceGeo -> geoAttesa?.let { (origin, cb) -> cb.invoke(origin, ok, false) }.also { geoAttesa = null }
-            codiceMedia -> mediaAttesa?.let { req ->
+        if (requestCode == codiceGeo) {
+            geoAttesa?.let { (origin, cb) -> cb.invoke(origin, ok, false) }
+            geoAttesa = null
+        } else if (requestCode == codiceMedia) {
+            mediaAttesa?.let { req ->
                 val concessi = req.resources.filter { r -> permessiPer(arrayOf(r)).all { haPermesso(it) } }
                 if (concessi.isNotEmpty()) req.grant(concessi.toTypedArray()) else req.deny()
-            }.also { mediaAttesa = null }
+            }
+            mediaAttesa = null
         }
     }
 
@@ -383,6 +509,7 @@ class MainActivity : AppCompatActivity() {
         assets.open(name).bufferedReader().use { it.readText() }
     } catch (e: Exception) { "" }
 
+    @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode == fileChooserCode) {
             val cb = filePathCallback ?: return
@@ -393,13 +520,25 @@ class MainActivity : AppCompatActivity() {
             )
             return
         }
+        @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
     }
 
+    /* ------------------------------------------------------------------ */
+    /*  Ciclo di vita                                                      */
+    /* ------------------------------------------------------------------ */
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        web.saveState(outState)          // cronologia avanti/indietro, come una scheda di Chrome
-        outState.putString("url", web.url)
+        // cronologia avanti/indietro di ogni scheda, come Chrome
+        outState.putInt("schede", schede.size)
+        outState.putInt("attiva", attiva)
+        schede.forEachIndexed { i, w ->
+            val b = Bundle()
+            w.saveState(b)
+            outState.putBundle("scheda_$i", b)
+            outState.putString("url_$i", w.url)
+        }
     }
 
     override fun onPause() {
@@ -407,13 +546,14 @@ class MainActivity : AppCompatActivity() {
         // I cookie (accessi, sessioni, passi della registrazione) si scrivono subito su disco:
         // se Android chiude l'app in background, tornando si è ancora dentro al sito
         CookieManager.getInstance().flush()
-        web.url?.takeIf { it.startsWith("http") }?.let { prefs.edit().putString("ultimoUrl", it).apply() }
+        if (schede.isNotEmpty()) salvaSchede()
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        popup?.let { p -> if (p.canGoBack()) p.goBack() else chiudiPopup(); return }
         if (web.canGoBack()) { web.goBack(); return }
+        // Scheda aperta da un'altra (link "nuova scheda"): si chiude e si torna lì, come Chrome
+        if (apertaDa[web] != null && schede.size > 1) { chiudiScheda(web); return }
         // Niente più pagine indietro: per uscire serve un secondo tocco, così non si esce per sbaglio
         val ora = System.currentTimeMillis()
         if (ora - ultimoIndietro < 2000) {
