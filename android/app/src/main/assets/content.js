@@ -2334,7 +2334,60 @@
     return true;
   }
 
-  async function fillOne({ d, def, value }) {
+  /** Campi riempiti dal motore in questa pagina, con il loro piano: li ricontrolla il guardiano. */
+  const RIEMPITI = new Map();
+
+  async function fillOne(item) {
+    const ok = await fillOne0(item);
+    if (ok && item && item.d && item.d.el) RIEMPITI.set(item.d.el, item);
+    return ok;
+  }
+
+  /** Un campo è vuoto? (select su "Seleziona", tendine con ricerca, radio, widget…) */
+  function campoVuoto(el) {
+    if (!el || !el.isConnected) return false;
+    if (el.tagName === 'SELECT') return selectVuoto(el);
+    if (el.type === 'radio') return !Array.from(el.getRootNode().querySelectorAll(`input[type="radio"][name="${CSS.escape(el.name || '')}"]`)).some((r) => r.checked);
+    if (el.type === 'checkbox') return false;
+    if (el.__crWidgetSelect) return (el.textContent || '').trim() === el.__crOrigText;
+    if (contenitoreTendina(el)) return !tendinaHaValore(el);
+    return !(el.isContentEditable ? el.textContent : el.value);
+  }
+
+  /**
+   * Guardiano: alcuni siti svuotano DOPO un campo già compilato (Sportium: quando imposta da sé la
+   * nazione di nascita, ricavata dal codice fiscale, azzera il comune di nascita). Per qualche secondo
+   * si ricontrollano i campi riempiti e, se il sito ne ha svuotato uno, lo si ricompila (al massimo 2 volte).
+   */
+  async function guardiano(durataMs = 10000) {
+    if (guardiano.attivo) return 0;
+    guardiano.attivo = true;
+    let rifatti = 0;
+    const volte = new Map();
+    try {
+      const fine = Date.now() + durataMs;
+      while (Date.now() < fine && !window.__crStop) {
+        await sleep(700);
+        for (const [el, item] of Array.from(RIEMPITI.entries())) {
+          if (!el.isConnected) { RIEMPITI.delete(el); continue; }
+          if (!isVisible(el) || el.disabled || !campoVuoto(el)) continue;
+          const n = volte.get(el) || 0;
+          if (n >= 2) continue;
+          volte.set(el, n + 1);
+          await sleep(400);   // lascia finire al sito quello che stava facendo
+          if (!campoVuoto(el)) continue;
+          if (await fillOne0(item)) {
+            rifatti++;
+            REPORT.note.push(`${item.def.key}: il sito l'aveva svuotato, ricompilato`);
+          }
+        }
+      }
+    } catch (e) { segnala('guardiano', e); }
+    guardiano.attivo = false;
+    return rifatti;
+  }
+
+  async function fillOne0({ d, def, value }) {
     const el = d.el;
     try {
       try { el.scrollIntoView?.({ block: 'center', behavior: 'instant' }); } catch (_) {}
@@ -2395,7 +2448,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.77'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.78'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
@@ -2814,6 +2867,18 @@
     });
     const manualMsg = manual.length ? ` · da scegliere a mano: ${manual.join(', ')}` : '';
     const total = filled + uploaded + consensi;
+    // Il sito potrebbe ancora svuotare qualcosa (nazione → comune): si sorveglia qualche secondo
+    try { await guardiano(window === window.top ? 3000 : 2000); } catch (_) {}
+    // …e poi ancora in sottofondo, senza far aspettare il riepilogo: se ricompila qualcosa lo dice
+    setTimeout(async () => {
+      const nomi = [];
+      const prima = new Set(REPORT.note);
+      const n = await guardiano(20000);
+      if (n && window === window.top) {
+        REPORT.note.filter((x) => !prima.has(x)).forEach((x) => nomi.push(x.split(':')[0]));
+        toast(`↻ Il sito aveva svuotato ${n === 1 ? 'un campo' : n + ' campi'}: ricompilato\n${nomi.join(', ')}`);
+      }
+    }, 0);
     return {
       filled: total, uploaded, consensi, manuali: manual,
       nickname: usedCreds2 && profile.__creds ? profile.__creds.nickname : '',
