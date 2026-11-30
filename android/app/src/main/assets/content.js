@@ -2441,14 +2441,19 @@
   function generateNickname(p) {
     const digits = String(1000 + randInt(9000)); // 4 cifre
     if (p.nickStyle === 'words' || !p.nickBase) {
-      return `${pick(WORDS_A)}${pick(WORDS_B)}${digits}`;
+      // tra 6 e 15 caratteri, il limite più diffuso (Casinò di Venezia: "Lunghezza 6-15")
+      for (let i = 0; i < 30; i++) {
+        const n = `${pick(WORDS_A)}${pick(WORDS_B)}${digits}`;
+        if (n.length <= 15) return n;
+      }
+      return `${pick(WORDS_A)}${digits}`.slice(0, 15);
     }
     return `${p.nickBase}${digits}`;
   }
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.78'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.79'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
@@ -2867,18 +2872,9 @@
     });
     const manualMsg = manual.length ? ` · da scegliere a mano: ${manual.join(', ')}` : '';
     const total = filled + uploaded + consensi;
-    // Il sito potrebbe ancora svuotare qualcosa (nazione → comune): si sorveglia qualche secondo
+    // Il sito potrebbe ancora svuotare qualcosa (nazione → comune): si sorveglia qualche secondo,
+    // SOLO prima del riepilogo. Dopo il messaggio il motore non tocca più niente.
     try { await guardiano(window === window.top ? 3000 : 2000); } catch (_) {}
-    // …e poi ancora in sottofondo, senza far aspettare il riepilogo: se ricompila qualcosa lo dice
-    setTimeout(async () => {
-      const nomi = [];
-      const prima = new Set(REPORT.note);
-      const n = await guardiano(20000);
-      if (n && window === window.top) {
-        REPORT.note.filter((x) => !prima.has(x)).forEach((x) => nomi.push(x.split(':')[0]));
-        toast(`↻ Il sito aveva svuotato ${n === 1 ? 'un campo' : n + ' campi'}: ricompilato\n${nomi.join(', ')}`);
-      }
-    }, 0);
     return {
       filled: total, uploaded, consensi, manuali: manual,
       nickname: usedCreds2 && profile.__creds ? profile.__creds.nickname : '',
@@ -2907,6 +2903,8 @@
     if (/sms|telefono/.test(t)) return 'Verifica del telefono via SMS';
     if (/bonus/.test(t)) return 'Bonus di benvenuto da scegliere';
     if (/fermato da te/.test(t)) return 'Fermato da te';
+    if (/non e andato avanti/.test(t)) return 'Il sito non è andato avanti';
+    if (/segnala errori/.test(t)) return 'Il sito segnala errori';
     if (/ultimo passo/.test(t)) return '';   // non è un problema: è la fine
     if (/a mano|da completare|campi/.test(t)) return '';   // già elencati campo per campo
     return m.length > 50 ? m.slice(0, 49) + '…' : m;
@@ -3393,7 +3391,9 @@
 
   /** Impronta dello step: serve per capire se la pagina è davvero cambiata. */
   function firmaStep() {
-    try { return collectFields().map((d) => `${d.el.tagName}:${d.el.name || d.el.id || ''}`).join('|').slice(0, 2000); }
+    // collectFields() restituisce gli elementi (prima qui si leggeva d.el: l'errore faceva sembrare
+    // OGNI pagina "cambiata", e il motore ricompilava lo stesso step all'infinito)
+    try { return collectFields().filter((el) => isVisible(contenitoreTendina(el) || el)).map((el) => `${el.tagName}:${el.name || el.id || ''}`).join('|').slice(0, 2000); }
     catch (_) { return String(Date.now()); }
   }
 
@@ -3460,6 +3460,8 @@
       if (i === maxPassi) { motivo = 'raggiunto il limite di step'; break; }
       motivo = bloccoAvanzamento();
       if (motivo) break;
+      // Il sito mostra errori sui campi: premere "Avanti" non serve, bisogna sistemarli
+      { const errati = campiConErrore(); if (errati.length) { motivo = `il sito segnala errori: ${errati.slice(0, 3).map(nomeBreve).filter(Boolean).join(', ') || 'controlla la pagina'}`; break; } }
       // Alcuni siti (Planetwin365, Goldbet) validano il codice fiscale lato server e
       // sbloccano "Avanti" solo dopo la risposta: conviene riprovare qualche volta.
       let btn = trovaAvanti();
@@ -3471,15 +3473,29 @@
       etichettaPulsante('Avanti →');
       segnaRipresa(); // se la pagina si ricarica, il giro riparte da solo
       const prima = firmaStep();
+      // per le tendine conta il riquadro, non il campo interno (che sparisce quando si chiudono)
+      const visibileDavvero = (el) => el.isConnected && isVisible(contenitoreTendina(el) || el);
+      const campiPrima = collectFields().filter(visibileDavvero);
       console.log('[Compila Registrazione] avanti →', norm(btn.innerText || btn.value || ''));
       realClick(btn);
       passi++;
       let cambiato = false;
+      // "Cambiato" = i campi di prima non ci sono più (o quasi): un menu che si apre o un messaggio
+      // d'errore non è uno step nuovo, e non deve far ricompilare tutto da capo
+      const ancoraQui = () => campiPrima.filter(visibileDavvero).length;
       for (let k = 0; k < 12; k++) {
         await sleep(500);
-        if (firmaStep() !== prima) { cambiato = true; break; }
+        const restano = ancoraQui();
+        if (firmaStep() !== prima && (!campiPrima.length || restano <= campiPrima.length * 0.3)) { cambiato = true; break; }
+        if (campiConErrore().length) break;   // il sito ha rifiutato lo step
       }
-      if (!cambiato) { motivo = 'la pagina non è cambiata dopo "Avanti"'; break; }
+      if (!cambiato) {
+        const errati = campiConErrore();
+        motivo = errati.length
+          ? `il sito non è andato avanti: ${errati.slice(0, 3).map(nomeBreve).filter(Boolean).join(', ') || 'controlla gli errori'}`
+          : 'il sito non è andato avanti dopo "Avanti": controlla la pagina';
+        break;
+      }
       etichettaPulsante('Compilo…');
       await sleep(600);
     }
