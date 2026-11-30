@@ -2252,7 +2252,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.72'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.73'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {

@@ -9,6 +9,13 @@ import android.view.inputmethod.EditorInfo
 import android.webkit.*
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
+import android.Manifest
+import android.app.DownloadManager
+import android.content.pm.PackageManager
+import android.os.Environment
+import android.os.Message
+import android.view.ViewGroup
+import android.webkit.URLUtil
 
 /**
  * Browser minimo con dentro il motore dell'estensione: si naviga sul sito del bookmaker,
@@ -28,6 +35,17 @@ class MainActivity : AppCompatActivity() {
     private val homePage = "https://www.google.com"
     private val prefs by lazy { getSharedPreferences("browser", MODE_PRIVATE) }
     private var ultimoIndietro = 0L
+
+    // Finestre aperte dal sito (nuova scheda, popup di pagamento/accesso): si aprono SOPRA la pagina,
+    // come una scheda di Chrome, invece di sostituirla
+    private var popup: WebView? = null
+    private var popupBox: LinearLayout? = null
+
+    // Richieste di posizione / fotocamera in attesa della risposta di Android
+    private var geoAttesa: Pair<String, GeolocationPermissions.Callback>? = null
+    private var mediaAttesa: PermissionRequest? = null
+    private val codiceGeo = 3001
+    private val codiceMedia = 3002
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -90,6 +108,8 @@ class MainActivity : AppCompatActivity() {
             displayZoomControls = false
             mediaPlaybackRequiresUserGesture = true
             javaScriptCanOpenWindowsAutomatically = true
+            setSupportMultipleWindows(true)      // nuove schede/popup: vedi onCreateWindow
+            setGeolocationEnabled(true)
             // Senza questo i siti vedono una WebView ("wv") e servono la versione desktop,
             // o la bloccano del tutto: ci presentiamo come Chrome su Android.
             userAgentString = userAgentString
@@ -97,7 +117,9 @@ class MainActivity : AppCompatActivity() {
                 .replace(Regex("Version/[0-9.]+ "), "")
         }
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
+        ComeChrome.applica(web)                  // niente X-Requested-With, client hints da Chrome
         web.addJavascriptInterface(JsBridge(this), "CRBridge")
+        web.setDownloadListener { url, ua, disp, mime, _ -> scarica(url, ua, disp, mime) }
 
         web.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView, url: String) {
@@ -129,6 +151,13 @@ class MainActivity : AppCompatActivity() {
                     // es. 413 = file troppo grande per il sito, 403/500 = invio rifiutato dal server
                     Diagnostica.aggiungi(this@MainActivity, "risposta ${response.statusCode} a ${request.method} ${percorso(request.url)}")
                 }
+            }
+
+            // Il motore della pagina si è chiuso (memoria): invece di far chiudere l'app si ricarica
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                Diagnostica.aggiungi(this@MainActivity, "la pagina si è bloccata (memoria): ricarico")
+                recreate()
+                return true
             }
 
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -163,6 +192,37 @@ class MainActivity : AppCompatActivity() {
                     Diagnostica.aggiungi(this@MainActivity, "pagina: ${cm.message()}")
                 }
                 return true
+            }
+
+            // window.open / link con target="_blank": finestra sopra la pagina, chiudibile
+            override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
+                val nuova = apriPopup()
+                (resultMsg.obj as WebView.WebViewTransport).webView = nuova
+                resultMsg.sendToTarget()
+                return true
+            }
+
+            override fun onCloseWindow(window: WebView) { chiudiPopup() }
+
+            // Il sito chiede la posizione: come Chrome, si chiede il permesso ad Android
+            override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) {
+                if (haPermesso(Manifest.permission.ACCESS_FINE_LOCATION) || haPermesso(Manifest.permission.ACCESS_COARSE_LOCATION)) {
+                    callback.invoke(origin, true, false)
+                } else {
+                    geoAttesa = origin to callback
+                    requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), codiceGeo)
+                }
+            }
+
+            // Il sito chiede fotocamera/microfono (riconoscimento video, foto del documento)
+            override fun onPermissionRequest(request: PermissionRequest) {
+                val servono = permessiPer(request.resources)
+                if (servono.all { haPermesso(it) }) {
+                    runOnUiThread { request.grant(request.resources) }
+                } else {
+                    mediaAttesa = request
+                    requestPermissions(servono.toTypedArray(), codiceMedia)
+                }
             }
 
             // Serve per i campi "carica documento" dei bookmaker
@@ -231,6 +291,94 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    /** Finestra aperta dal sito: occupa lo schermo sopra la pagina, con "✕ Chiudi" in alto. */
+    @Suppress("SetJavaScriptEnabled")
+    private fun apriPopup(): WebView {
+        chiudiPopup()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xFFFFFFFF.toInt())
+            isClickable = true
+        }
+        val chiudi = Button(this).apply {
+            text = "✕  Chiudi questa finestra e torna alla pagina"
+            setOnClickListener { chiudiPopup() }
+        }
+        val w = WebView(this)
+        with(w.settings) {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            javaScriptCanOpenWindowsAutomatically = true
+            userAgentString = web.settings.userAgentString
+        }
+        CookieManager.getInstance().setAcceptThirdPartyCookies(w, true)
+        ComeChrome.applica(w)
+        w.setDownloadListener { url, ua, disp, mime, _ -> scarica(url, ua, disp, mime) }
+        w.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                !request.url.toString().startsWith("http")
+        }
+        w.webChromeClient = object : WebChromeClient() {
+            override fun onCloseWindow(window: WebView) { chiudiPopup() }
+        }
+        box.addView(chiudi, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        box.addView(w, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        addContentView(box, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        popup = w; popupBox = box
+        return w
+    }
+
+    private fun chiudiPopup() {
+        val box = popupBox ?: return
+        popup?.let { it.stopLoading(); it.destroy() }
+        (box.parent as? ViewGroup)?.removeView(box)
+        popup = null; popupBox = null
+    }
+
+    /** Download (contratti, ricevute in PDF): come Chrome, finiscono nella cartella Download. */
+    private fun scarica(url: String, ua: String, disp: String?, mime: String?) {
+        if (!url.startsWith("http")) {
+            Toast.makeText(this, "Questo file non si può scaricare dall'app", Toast.LENGTH_LONG).show()
+            return
+        }
+        try {
+            val nome = URLUtil.guessFileName(url, disp, mime)
+            val req = DownloadManager.Request(Uri.parse(url)).apply {
+                setMimeType(mime)
+                addRequestHeader("User-Agent", ua)
+                CookieManager.getInstance().getCookie(url)?.let { addRequestHeader("Cookie", it) }
+                setTitle(nome)
+                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, nome)
+            }
+            getSystemService(DownloadManager::class.java)?.enqueue(req)
+            Toast.makeText(this, "Download di $nome avviato", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Diagnostica.aggiungi(this, "download non riuscito: ${e.message}")
+            Toast.makeText(this, "⚠ Download non riuscito", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun haPermesso(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+
+    private fun permessiPer(risorse: Array<String>): List<String> = buildList {
+        if (PermissionRequest.RESOURCE_VIDEO_CAPTURE in risorse) add(Manifest.permission.CAMERA)
+        if (PermissionRequest.RESOURCE_AUDIO_CAPTURE in risorse) add(Manifest.permission.RECORD_AUDIO)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        val ok = grantResults.isNotEmpty() && grantResults.any { it == PackageManager.PERMISSION_GRANTED }
+        when (requestCode) {
+            codiceGeo -> geoAttesa?.let { (origin, cb) -> cb.invoke(origin, ok, false) }.also { geoAttesa = null }
+            codiceMedia -> mediaAttesa?.let { req ->
+                val concessi = req.resources.filter { r -> permessiPer(arrayOf(r)).all { haPermesso(it) } }
+                if (concessi.isNotEmpty()) req.grant(concessi.toTypedArray()) else req.deny()
+            }.also { mediaAttesa = null }
+        }
+    }
+
     private fun asset(name: String): String = try {
         assets.open(name).bufferedReader().use { it.readText() }
     } catch (e: Exception) { "" }
@@ -264,6 +412,7 @@ class MainActivity : AppCompatActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        popup?.let { p -> if (p.canGoBack()) p.goBack() else chiudiPopup(); return }
         if (web.canGoBack()) { web.goBack(); return }
         // Niente più pagine indietro: per uscire serve un secondo tocco, così non si esce per sbaglio
         val ora = System.currentTimeMillis()
