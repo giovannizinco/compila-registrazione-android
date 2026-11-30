@@ -13,6 +13,20 @@
   const bridge = typeof CRBridge !== 'undefined' ? CRBridge : null;
   const PEZZO = 64 * 1024;   // il ponte JS↔Java non regge più di ~1 MB per chiamata
 
+  /** Legge solo le chiavi chieste (se il ponte lo sa fare): le foto del documento restano in Java. */
+  const readKeys = (list) => {
+    try {
+      if (bridge && bridge.snapshotKeys) {
+        const n = bridge.snapshotKeys(JSON.stringify(list));
+        let testo = '';
+        for (let i = 0; i < n; i += PEZZO) testo += bridge.snapshotChunk(i, PEZZO);
+        bridge.snapshotEnd();
+        return JSON.parse(testo || '{}');
+      }
+    } catch (_) { return null; }
+    return null;
+  };
+
   const readAll = () => {
     try {
       if (bridge && bridge.snapshotBegin) {
@@ -46,9 +60,15 @@
 
   const storage = {
     get(keys) {
+      if (keys == null) return Promise.resolve(readAll());
+      const list = (Array.isArray(keys) ? keys : (typeof keys === 'object' ? Object.keys(keys) : [keys])).map(String);
+      const solo = readKeys(list);
+      if (solo) {
+        // valori predefiniti, come chrome.storage.local.get({chiave: predefinito})
+        if (keys && typeof keys === 'object' && !Array.isArray(keys)) for (const k of list) if (solo[k] === undefined) solo[k] = keys[k];
+        return Promise.resolve(solo);
+      }
       const all = readAll();
-      if (keys == null) return Promise.resolve(all);
-      const list = Array.isArray(keys) ? keys : [keys];
       const out = {};
       for (const k of list) if (all[k] !== undefined) out[k] = all[k];
       return Promise.resolve(out);

@@ -53,6 +53,14 @@ class JsBridge(private val ctx: Context) {
         return s.length
     }
 
+    /** Come snapshotBegin, ma con le sole chiavi chieste (lista JSON): niente foto se non servono. */
+    @JavascriptInterface
+    fun snapshotKeys(jsonArray: String): Int {
+        val s = try { Store.readKeys(ctx, jsonArray) } catch (e: Throwable) { "{}" }
+        snapshot = s
+        return s.length
+    }
+
     @JavascriptInterface
     fun snapshotChunk(start: Int, len: Int): String {
         val s = snapshot ?: return ""

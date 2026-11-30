@@ -57,6 +57,26 @@ object Store {
         }
     }
 
+    /**
+     * Solo le chiavi chieste (come chrome.storage.local.get(['a','b'])): la pagina non deve ricevere
+     * ogni volta anche le foto del documento, che pesano diversi MB e su telefoni con poca memoria
+     * facevano chiudere la pagina (Zonagioco, ultimo step: si ripartiva da capo).
+     */
+    fun readKeys(ctx: Context, jsonArray: String): String {
+        synchronized(lock) {
+            return try {
+                val keys = JSONArray(jsonArray)
+                val all = JSONObject(readStrict(ctx))
+                val out = JSONObject()
+                for (i in 0 until keys.length()) {
+                    val k = keys.optString(i)
+                    if (all.has(k)) out.put(k, all.get(k))
+                }
+                out.toString()
+            } catch (e: Throwable) { "{}" }
+        }
+    }
+
     /** Unisce le chiavi passate a quelle già salvate (come chrome.storage.local.set). */
     fun setPartial(ctx: Context, json: String): Boolean {
         synchronized(lock) {
