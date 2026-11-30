@@ -103,13 +103,14 @@ async function attendiStorage(msMax = 5000) {
 
 async function load() {
   if (!(await attendiStorage())) { showStatus('Archivio non disponibile', 'err'); return; }
+  if (caricato && autosavePending) await autosave();   // prima salva le modifiche in sospeso
   const res = await chrome.storage.local.get([STORAGE_KEY, HISTORY_KEY]);
   if (res[STORAGE_KEY]) writeForm(res[STORAGE_KEY]);
   renderHistory(res[HISTORY_KEY] || []);
   caricato = true;
 }
 // Permette all'app di far rileggere i dati quando la schermata torna in primo piano
-window.__crReload = load;
+window.__crReload = () => load().then(() => typeof loadDocs === 'function' && loadDocs());
 
 /* ------------------------------------------------------------------ */
 /*  Cronologia registrazioni (nickname + password generati)             */
@@ -208,9 +209,14 @@ async function clearHistory() {
 }
 
 // Aggiorna la lista in tempo reale quando il content script salva una nuova registrazione
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && changes[HISTORY_KEY]) renderHistory(changes[HISTORY_KEY].newValue || []);
-});
+// Nell'app Android chrome.* può arrivare un attimo dopo questo script: si aspetta, altrimenti un
+// errore qui bloccherebbe tutto il resto del file (salvataggio automatico compreso).
+(async () => {
+  if (!(await attendiStorage())) return;
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes[HISTORY_KEY]) renderHistory(changes[HISTORY_KEY].newValue || []);
+  });
+})();
 
 async function save(e) {
   e.preventDefault();
@@ -340,6 +346,7 @@ async function onDocChosen(side, input) {
 }
 
 async function loadDocs() {
+  if (!(await attendiStorage())) return;   // nell'app chrome.* può arrivare un attimo dopo
   const res = await chrome.storage.local.get(DOCS_KEY);
   const docs = res[DOCS_KEY] || {};
   renderDocInfo('fronte', docs.fronte);
@@ -492,9 +499,15 @@ function markSaved() {
 
 async function autosave() {
   autosavePending = false;
-  if (!caricato) return;   // mai sovrascrivere il profilo prima di averlo letto
+  if (!caricato) { scheduleAutosave(); return; }   // mai sovrascrivere il profilo prima di averlo letto: riprova tra poco
   const data = readForm();               // normalizza (maiuscole, 0 davanti, mese a testo)
-  await chrome.storage.local.set({ [STORAGE_KEY]: data });
+  try {
+    await chrome.storage.local.set({ [STORAGE_KEY]: data });
+  } catch (e) {
+    autosavePending = true;               // ritenta al prossimo tasto o all'uscita
+    showStatus('⚠ Salvataggio non riuscito, riprovo', 'err');
+    return;
+  }
   // il mese a testo si aggiorna da solo, ma senza toccare il campo che stai scrivendo
   const active = document.activeElement;
   if (active !== $('meseNascitaTesto') && data.meseNascitaTesto && !$('meseNascitaTesto').value) {

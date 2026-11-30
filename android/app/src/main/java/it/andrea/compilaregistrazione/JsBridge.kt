@@ -18,11 +18,12 @@ class JsBridge(private val ctx: Context) {
     @JavascriptInterface
     fun getAll(): String = Store.readAll(ctx)
 
+    /** true se il salvataggio è andato a buon fine (shim.js lo usa per segnalare l'errore). */
     @JavascriptInterface
-    fun setPartial(json: String) = Store.setPartial(ctx, json)
+    fun setPartial(json: String): Boolean = Store.setPartial(ctx, json)
 
     @JavascriptInterface
-    fun removeKeys(jsonArray: String) = Store.removeKeys(ctx, jsonArray)
+    fun removeKeys(jsonArray: String): Boolean = Store.removeKeys(ctx, jsonArray)
 
     @JavascriptInterface
     fun appVersion(): String = try {
@@ -47,7 +48,7 @@ class JsBridge(private val ctx: Context) {
 
     @JavascriptInterface
     fun snapshotBegin(): Int {
-        val s = Store.readAll(ctx)
+        val s = try { Store.readAll(ctx) } catch (e: Throwable) { "{}" }
         snapshot = s
         return s.length
     }
@@ -70,10 +71,10 @@ class JsBridge(private val ctx: Context) {
 
     @JavascriptInterface
     fun writeCommit(): Boolean = try {
-        Store.setPartial(ctx, buffer.toString())
+        val ok = Store.setPartial(ctx, buffer.toString())
         buffer.setLength(0)
-        true
-    } catch (e: Exception) {
+        ok
+    } catch (e: Throwable) {
         buffer.setLength(0)
         false
     }

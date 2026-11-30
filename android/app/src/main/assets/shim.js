@@ -34,8 +34,7 @@
       for (let i = 0; i < testo.length; i += PEZZO) bridge.writeChunk(testo.slice(i, i + PEZZO));
       return bridge.writeCommit();
     }
-    bridge.setPartial(testo);
-    return true;
+    return bridge.setPartial(testo) !== false;   // le versioni vecchie del ponte non rispondono: ok
   };
 
   const listeners = [];
@@ -55,13 +54,21 @@
       return Promise.resolve(out);
     },
     set(obj) {
-      try { writeAll(obj); } catch (e) { return Promise.reject(e); }
+      let ok = false;
+      try { ok = writeAll(obj); } catch (e) { ok = false; }
+      if (!ok) {
+        try { bridge.reportProblem('Salvataggio non riuscito: riprova (i dati di prima sono al sicuro)'); } catch (_) {}
+        return Promise.reject(new Error('salvataggio non riuscito'));
+      }
       notify(obj);
       return Promise.resolve();
     },
     remove(keys) {
       const list = Array.isArray(keys) ? keys : [keys];
       try { bridge.removeKeys(JSON.stringify(list)); } catch (_) {}
+      const changes = {};
+      for (const k of list) changes[k] = { newValue: undefined };
+      listeners.forEach((fn) => { try { fn(changes, 'local'); } catch (_) {} });
       return Promise.resolve();
     },
     clear() {

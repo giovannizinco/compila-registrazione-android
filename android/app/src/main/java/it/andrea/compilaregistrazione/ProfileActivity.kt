@@ -6,6 +6,8 @@ import android.net.Uri
 import android.os.Bundle
 import android.webkit.*
 import androidx.appcompat.app.AppCompatActivity
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 
 /**
  * Schermata "Profilo": è la stessa popup.html dell'estensione, caricata dagli asset.
@@ -33,6 +35,11 @@ class ProfileActivity : AppCompatActivity() {
             loadWithOverviewMode = true
         }
         web.addJavascriptInterface(JsBridge(this), "CRBridge")
+        // shim.js deve esistere PRIMA che parta popup.js: con addDocumentStartJavaScript è garantito.
+        // (onPageStarted resta come ripiego per le WebView vecchie: lo shim non si carica due volte)
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            WebViewCompat.addDocumentStartJavaScript(web, asset("shim.js"), setOf("*"))
+        }
 
         web.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
