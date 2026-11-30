@@ -35,5 +35,15 @@
             android:label="@string/profilo"
             android:parentActivityName=".MainActivity"
             android:windowSoftInputMode="adjustResize" />
+        <!-- Copie stabili dei file da caricare (vedi MainActivity.copiaStabile) -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.caricamenti"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_caricati" />
+        </provider>
     </application>
 </manifest>

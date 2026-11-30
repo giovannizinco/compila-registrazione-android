@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copie dei file scelti per i "carica documento": l'app le passa ai siti da qui -->
+<paths>
+    <cache-path name="caricamenti" path="caricamenti/" />
+</paths>

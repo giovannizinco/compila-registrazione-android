@@ -85,8 +85,9 @@
   right: 20px !important;
   bottom: 68px !important;
   z-index: 2147483647 !important;
-  max-width: 320px !important;
+  max-width: 340px !important;
   padding: 10px 14px !important;
+  white-space: pre-line !important;   /* riga 1: esito · riga 2: numeri */
   border-radius: 10px !important;
   background: #111827 !important;
   color: #fff !important;

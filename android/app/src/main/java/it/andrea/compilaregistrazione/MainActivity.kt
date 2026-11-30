@@ -505,6 +505,30 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Le foto scelte dalla galleria / Google Foto / Drive arrivano come collegamenti content:// la
+     * cui dimensione o data di modifica "cambia" fra la scelta e l'invio: la WebView allora annulla
+     * l'invio con net::ERR_UPLOAD_FILE_CHANGED (Casinò di Venezia) o resta appesa (Bgame).
+     * Chrome non ha il problema; qui si fa una copia nell'app e si invia quella, che non cambia.
+     */
+    private fun copiaStabile(sorgente: Uri): Uri? = try {
+        val cartella = java.io.File(cacheDir, "caricamenti").apply { mkdirs() }
+        // le copie di più di un giorno non servono più
+        cartella.listFiles()?.forEach { if (System.currentTimeMillis() - it.lastModified() > 86_400_000L) it.delete() }
+        var nome = "documento"
+        contentResolver.query(sorgente, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0)?.let { nome = it }
+        }
+        nome = nome.replace(Regex("[^A-Za-z0-9._ ()-]"), "_").ifBlank { "documento" }
+        val dest = java.io.File(java.io.File(cartella, System.currentTimeMillis().toString()).apply { mkdirs() }, nome)
+        contentResolver.openInputStream(sorgente)?.use { input -> dest.outputStream().use { input.copyTo(it) } }
+            ?: throw IllegalStateException("file non leggibile")
+        androidx.core.content.FileProvider.getUriForFile(this, "$packageName.caricamenti", dest)
+    } catch (e: Exception) {
+        Diagnostica.aggiungi(this, "copia del file da caricare non riuscita: ${e.message}")
+        null
+    }
+
     private fun asset(name: String): String = try {
         assets.open(name).bufferedReader().use { it.readText() }
     } catch (e: Exception) { "" }
@@ -514,10 +538,15 @@ class MainActivity : AppCompatActivity() {
         if (requestCode == fileChooserCode) {
             val cb = filePathCallback ?: return
             filePathCallback = null
-            cb.onReceiveValue(
-                if (resultCode == Activity.RESULT_OK) WebChromeClient.FileChooserParams.parseResult(resultCode, data)
-                else null
-            )
+            val scelti = if (resultCode == Activity.RESULT_OK)
+                WebChromeClient.FileChooserParams.parseResult(resultCode, data) ?: data?.data?.let { arrayOf(it) }
+            else null
+            if (scelti.isNullOrEmpty()) { cb.onReceiveValue(null); return }
+            // Copia in un thread a parte (foto di qualche MB), poi si consegna alla pagina
+            Thread {
+                val stabili = scelti.map { copiaStabile(it) ?: it }.toTypedArray()
+                runOnUiThread { cb.onReceiveValue(stabili) }
+            }.start()
             return
         }
         @Suppress("DEPRECATION")

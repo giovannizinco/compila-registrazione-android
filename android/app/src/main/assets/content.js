@@ -441,7 +441,10 @@
   function describe(el) {
     const attrs = ['id', 'name', 'autocomplete', 'aria-label', 'placeholder', 'data-testid', 'data-test',
       'data-cy', 'data-field', 'data-name', 'title', 'formcontrolname', 'ng-reflect-name', 'v-model', 'data-bind'];
-    const attrText = attrs.map((a) => el.getAttribute(a) || '').join(' ');
+    // autocomplete="new-password" su un campo che password non è (trucco per spegnere il riempimento
+    // del browser, Casinò di Venezia): non deve far sembrare il campo una password, né escluderlo
+    const finto = (a, v) => a === 'autocomplete' && /password/i.test(v) && (el.type || '').toLowerCase() !== 'password';
+    const attrText = attrs.map((a) => { const v = el.getAttribute(a) || ''; return finto(a, v) ? '' : v; }).join(' ');
     return {
       el,
       attrs: norm(attrText),
@@ -473,6 +476,15 @@
   const RX_SCADENZA = /\b(scadenza|scade|scad|validita|valido|expiry|expiration|expire|expires|valid)\b/;
   const RX_DOC_DATES = new RegExp(RX_RILASCIO.source + '|' + RX_SCADENZA.source);
 
+  /** Anno a 4 cifre, o a 2 se il campo ne accetta solo 2 (maxlength=2, "YY"). */
+  function annoPerCampo(anno, d) {
+    if (!anno) return anno;
+    const el = d && d.el;
+    if (el && el.tagName === 'SELECT') return anno;   // nelle tendine ci pensa il confronto con le voci
+    const max = el && el.maxLength > 0 ? el.maxLength : 0;
+    return max === 2 ? String(anno).slice(-2) : anno;
+  }
+
   /** Parti (giorno/mese/anno) di una data salvata come "gg/mm/aaaa". */
   function dateParts(str) {
     const m = String(str || '').match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
@@ -499,10 +511,10 @@
       },
       {
         key: `anno${prefix}`,
-        match: /\b(anno|year|yyyy|aaaa)\b/,
+        match: /\b(anno|year|yyyy|aaaa|yy|aa)\b/,
         context: ctx, requireContext: true, antiContext: new RegExp(RX_NASCITA.source + '|' + exclOther.source),
         exclude: /\b(giorno|day|mese|month)\b(?!.*\b(anno|year)\b)/,
-        value: (p) => dateParts(p[storedKey])?.a
+        value: (p, d) => annoPerCampo(dateParts(p[storedKey])?.a, d)
       }
     ];
   }
@@ -573,11 +585,11 @@
     {
       key: 'annoNascita',
       autocomplete: ['bday-year'],
-      match: /\b(anno|year|yyyy|aaaa)\b/,
+      match: /\b(anno|year|yyyy|aaaa|yy|aa)\b/,
       context: RX_NASCITA,
       antiContext: RX_DOC_DATES,
       exclude: /\b(giorno|day|mese|month|carta|card)\b(?!.*\b(anno|year)\b)/,
-      value: (p) => p.annoNascita
+      value: (p, d) => annoPerCampo(p.annoNascita, d)
     },
     // Date del documento divise in giorno/mese/anno (es. tre select per rilascio e tre per scadenza)
     ...docDatePartDefs('Rilascio', RX_RILASCIO, 'dataRilascio'),
@@ -2133,8 +2145,14 @@
       await sleep(100);
     }
     if (conRicerca) {
-      // Non è stata scelta nessuna voce: lo si dice invece di fingere che sia compilato
-      markManual(el, (def && def.key) || 'scelta dalla lista');
+      // Non è stata scelta nessuna voce: si toglie il testo cercato (sembrerebbe compilato) e lo si
+      // dice invece di fingere che sia a posto
+      try {
+        const setter = nativeSetter(el);
+        if (setter) setter.call(el, ''); else el.value = '';
+        fire(el, 'input');
+      } catch (_) {}
+      markManual(el, nomeBreve(el) || (def && def.key) || 'scelta dalla lista');
       return false;
     }
     // Se nessuna opzione è comparsa, lascia il testo digitato
@@ -2252,7 +2270,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.74'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.75'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
@@ -2349,6 +2367,55 @@
     await chrome.storage.local.set({ [HISTORY_KEY]: history });
   }
 
+  /**
+   * Registrazioni "un campo per schermata" (Casinò di Venezia, registrazione fast): i campi hanno
+   * nomi generici (txtFastFieldBox, ddlFastFieldBox…) e il loro significato sta solo nel titolo
+   * dello step ("Provincia di Residenza") e nelle righe sopra ogni campo ("Inserisci il numero
+   * civico"). Si scrivono questi testi come aria-label, così il riconoscimento normale funziona.
+   */
+  function etichettePassoUnico() {
+    const pannello = document.querySelector('#divFastMainPanel, .fastPanelContainer');
+    if (!pannello) return 0;
+    const titoloEl = pannello.querySelector('#lblTitle, .fastTitle');
+    const titolo = (titoloEl?.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!titolo) return 0;
+    const campi = Array.from(pannello.querySelectorAll('input, select, textarea')).filter((el) =>
+      !/^(hidden|submit|button|checkbox|radio)$/i.test(el.type || '') && isVisible(el));
+    if (!campi.length) return 0;
+    const sottotitoli = Array.from(pannello.querySelectorAll('[id^="divFastSubtitle"], .fastSubtitle, [class*="fastSubtitle"]'))
+      .filter((el) => isVisible(el) && (el.textContent || '').trim());
+    // il sottotitolo più vicino che sta PRIMA del campo
+    const sopra = (el) => {
+      let best = null;
+      for (const st of sottotitoli) {
+        if (st.contains(el)) continue;
+        if (st.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) best = st;
+      }
+      return best ? best.textContent.replace(/\s+/g, ' ').trim() : '';
+    };
+    // "Tipo di documento" → "documento": il sostantivo da aggiungere a "Inserisci il numero"
+    const sostantivo = titolo.replace(/^(tipo|numero|data|luogo|scegli|seleziona|inserisci)\s+(di|del|della|dello|il|la|lo|tuo|tua)?\s*/i, '');
+    let primo = null;
+    campi.forEach((el, i) => {
+      const st = sopra(el);
+      let etichetta;
+      // il primo campo dello step porta il titolo; i successivi la riga che hanno sopra
+      const usaRiga = i > 0 && st && !(primo && st === primo);
+      if (usaRiga) {
+        etichetta = st.replace(/^(inserisci|indica|scrivi|seleziona|scegli)\s+(il|la|lo|l'|i|le|gli)?\s*(tuo|tua|tuoi|tue)?\s*/i, '');
+        // "numero" da solo non basta (civico? telefono? documento?): ci si aggiunge il titolo
+        if (etichetta.split(/\s+/).filter(Boolean).length <= 1) etichetta += ' ' + sostantivo;
+      } else {
+        // regole brevi del primo campo ("Lunghezza: 6-15 caratteri, solo lettere e numeri") utili
+        // per generare nome utente e password giusti; i testi lunghi confonderebbero il riconoscimento
+        etichetta = st && st.length <= 120 && i === 0 ? `${titolo} (${st})` : titolo;
+        primo = st;
+      }
+      if (el.getAttribute('aria-label') !== etichetta) el.setAttribute('aria-label', etichetta);
+    });
+    return campi.length;
+  }
+
   async function run() {
     const res = await chrome.storage.local.get(STORAGE_KEY);
     const profile = res[STORAGE_KEY];
@@ -2367,6 +2434,7 @@
     // Credenziali per questo sito (generate solo se la pagina ha davvero campi username/password)
     profile.__creds = await getCredentials(profile);
 
+    try { etichettePassoUnico(); } catch (e) { segnala('etichette passo unico', e); }
     const fields = collectFields();
     const plan = planFill(fields, profile);
     const usesCreds = plan.some((p) => ['username', 'password', 'passwordConferma'].includes(p.def.key));
@@ -2606,7 +2674,8 @@
       const el = m && typeof m === 'object' ? m.el : null;
       if (!el) return true;
       if (!el.isConnected) return false;
-      let pieno = !!String(el.value || '').trim() || (el.tagName === 'SELECT' && el.selectedIndex > 0);
+      let pieno = contenitoreTendina(el) ? tendinaHaValore(el)
+        : (!!String(el.value || '').trim() || (el.tagName === 'SELECT' && el.selectedIndex > 0));
       if (!pieno && !['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName)) {
         const testo = norm(el.textContent || '');
         pieno = !!testo && !/selezion|scegli|choose|^select/.test(testo);
@@ -2620,60 +2689,103 @@
     });
     const manualMsg = manual.length ? ` · da scegliere a mano: ${manual.join(', ')}` : '';
     const total = filled + uploaded + consensi;
-    return { filled: total, uploaded, credentials: usedCreds2 ? profile.__creds : null, credsMsg, docMsg: docMsg + consensiMsg + manualMsg };
+    return {
+      filled: total, uploaded, consensi, manuali: manual,
+      nickname: usedCreds2 && profile.__creds ? profile.__creds.nickname : '',
+      credentials: usedCreds2 ? profile.__creds : null, credsMsg, docMsg: docMsg + consensiMsg + manualMsg
+    };
   }
 
   /** Mostra l'esito aggregato (di tutti i frame) nel frame principale. */
+  /** Nome breve e leggibile di un campo, per il riepilogo ("Provincia di residenza"). */
+  function nomeBreve(el) {
+    if (!el) return '';
+    let t = el.getAttribute('aria-label') || labelTextFor(el) || el.getAttribute('placeholder') || '';
+    if (!t.trim()) t = String(el.name || el.id || '').split(/[$.:_\[\]]/).filter(Boolean).pop() || '';
+    t = t.replace(/\([^)]*\)/g, ' ').replace(/[*:]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (t.length > 30) t = t.slice(0, 29).trim() + '…';
+    return t ? t[0].toUpperCase() + t.slice(1) : '';
+  }
+
+  /** Motivo dello stop in poche parole, per la prima riga del riepilogo. */
+  function motivoBreve(m) {
+    const t = norm(m || '');
+    if (!t) return '';
+    if (/captcha/.test(t)) return 'Captcha da risolvere';
+    if (/gia un conto|gia registrat/.test(t)) return 'Dati già registrati su questo sito';
+    if (/otp|codice di verifica/.test(t)) return 'Codice di verifica (OTP) da inserire';
+    if (/sms|telefono/.test(t)) return 'Verifica del telefono via SMS';
+    if (/bonus/.test(t)) return 'Bonus di benvenuto da scegliere';
+    if (/fermato da te/.test(t)) return 'Fermato da te';
+    if (/ultimo passo/.test(t)) return '';   // non è un problema: è la fine
+    if (/a mano|da completare|campi/.test(t)) return '';   // già elencati campo per campo
+    return m.length > 50 ? m.slice(0, 49) + '…' : m;
+  }
+
+  /**
+   * Riepilogo in basso, breve e preciso:
+   *   riga 1  ✅ Tutto compilato  |  ⚠ Da fare a mano: Provincia di residenza, Captcha  |  ⛔ Dati già registrati…
+   *   riga 2  12 campi · 2 step · 2 file · v1.9.75 · tocca per i dettagli
+   */
   function showResultToast(res) {
     if (!res) return;
     const total = res.filled || 0;
-    const extra = (res.docMsg || '') + (res.credsMsg || '');
-    // Stato della scheda: completata se non resta nessun campo obbligatorio da riempire
-    let statoScheda = '';
-    try {
-      const vuoti = campiObbligatoriVuoti();
-      if (!vuoti.length) {
-        statoScheda = ' · scheda completata ✔';
-        REPORT.note.push('scheda completata: nessun campo obbligatorio vuoto');
-      } else {
-        const nomi = vuoti.slice(0, 3).map((el) => (labelTextFor(el) || el.name || el.id || '?').slice(0, 24));
-        statoScheda = ` · mancano ${vuoti.length} campi`;
-        REPORT.note.push(`scheda incompleta: ${vuoti.length} campi obbligatori vuoti (${nomi.join(', ')})`);
-      }
-    } catch (e) { segnala('controllo scheda', e); }
 
+    // Cosa resta da fare, campo per campo (senza doppioni, al massimo 4 nomi)
+    const daFare = [];
+    // "comuneRilascio" (nome interno) e "Comune di rilascio" (etichetta) sono la stessa cosa
+    const umano = (x) => { const v = String(x || '').trim(); return /^[a-z]+[A-Z]/.test(v) ? v.replace(/([A-Z])/g, ' $1').toLowerCase().replace(/^./, (c) => c.toUpperCase()) : v; };
+    const chiave = (x) => norm(x).replace(/\b(di|del|della|dello|dei|il|la|lo|le|i|gli)\b/g, ' ').replace(/\s+/g, ' ').trim();
+    const aggiungi = (x) => { const v = umano(x); if (v && !daFare.some((d) => chiave(d) === chiave(v))) daFare.push(v); };
     try {
-      const avviso = norm(((document.body && document.body.innerText) || '').slice(0, 6000));
-      if (/\b(gia associato a un conto|conto gioco risulta gia|codice fiscale gia (registrato|presente|in uso)|utente gia registrato|account gia (esistente|registrato))\b/.test(avviso)) {
-        REPORT.note.push('il sito segnala che questi dati hanno già un conto');
-        statoScheda += ' · il sito dice che questi dati hanno già un conto';
+      const vuoti = campiObbligatoriVuoti().filter((el) => !tendinaHaValore(el));
+      vuoti.forEach((el) => aggiungi(nomeBreve(el) || 'un campo obbligatorio'));
+      REPORT.note.push(vuoti.length ? `scheda incompleta: ${vuoti.length} campi obbligatori vuoti` : 'scheda completata: nessun campo obbligatorio vuoto');
+    } catch (e) { segnala('controllo scheda', e); }
+    (res.manuali || []).forEach((m) => aggiungi(/^captcha$/i.test(m) ? 'Captcha' : m));
+    REPORT.nonRiusciti.forEach((m) => aggiungi(String(m).replace(/\s*\(.*\)\s*$/, '')));
+
+    let blocco = motivoBreve(res.motivo);
+    try {
+      const testo = norm(((document.body && document.body.innerText) || '').slice(0, 6000));
+      if (!blocco && /\b(gia associato a un conto|conto gioco risulta gia|codice fiscale gia (registrato|presente|in uso)|utente gia registrato|account gia (esistente|registrato))\b/.test(testo)) {
+        blocco = 'Dati già registrati su questo sito';
       }
     } catch (_) {}
+    if (blocco === 'Captcha da risolvere') { const i = daFare.findIndex((d) => /^captcha$/i.test(d)); if (i >= 0) daFare.splice(i, 1); }
+    if (REPORT.errori.length) aggiungi(`${REPORT.errori.length} errori del motore`);
 
-    const problemi = REPORT.nonRiusciti.length + REPORT.errori.length;
-    const avviso = problemi ? ` · ⚠ ${problemi} da controllare` : '';
+    // Riga 1
+    let riga1;
+    const elenco = daFare.slice(0, 4).join(', ') + (daFare.length > 4 ? ` +${daFare.length - 4}` : '');
+    if (blocco && /già registrati/.test(blocco)) riga1 = `⛔ ${blocco}`;
+    else if (blocco && daFare.length) riga1 = `⚠ ${blocco} · da fare: ${elenco}`;
+    else if (blocco) riga1 = `⚠ ${blocco}`;
+    else if (daFare.length) riga1 = `⚠ Da fare a mano: ${elenco}`;
+    else if (total) riga1 = '✅ Tutto compilato' + (res.wizard && /ultimo passo/.test(norm(res.motivo || '')) ? ': controlla e invia tu' : '');
+    else riga1 = 'Nessun campo da compilare in questa pagina';
+
+    // Riga 2: numeri e versione
+    const pezzi = [];
+    if (total) pezzi.push(`${total} campi`);
+    if (res.passi) pezzi.push(`${res.passi} step`);
+    if (res.uploaded) pezzi.push(`${res.uploaded} file`);
+    if (res.nickname) pezzi.push(`utente ${res.nickname}`);
+    let ver = 'v' + VERSIONE_MOTORE;
+    try {
+      const m = chrome.runtime.getManifest().version;
+      if (m !== VERSIONE_MOTORE) ver += ` (premi ↻ sull'estensione)`;
+    } catch (_) {}
+    pezzi.push(ver, 'tocca per i dettagli');
+
     // Nell'app Android il problema viene segnalato anche fuori dalla pagina, con un avviso di sistema
     try {
       if (typeof CRBridge !== 'undefined' && CRBridge) {
-        if (problemi && CRBridge.reportProblem) {
-          const dettaglio = [...REPORT.nonRiusciti.slice(0, 3), ...REPORT.errori.slice(0, 2)].join(' · ');
-          CRBridge.reportProblem(`${problemi} da controllare: ${dettaglio}`);
-        }
+        if ((daFare.length || blocco) && CRBridge.reportProblem) CRBridge.reportProblem(riga1.replace(/^[⚠⛔]\s*/, ''));
         if (CRBridge.log) CRBridge.log(testoReport());
       }
     } catch (_) {}
-    // La versione in coda serve a capire a colpo d'occhio quale motore sta girando.
-    // Chrome rilegge content.js a ogni caricamento di pagina, ma il manifest resta quello
-    // dell'ultimo ↻: se i due numeri non coincidono, l'estensione va ricaricata.
-    let ver = ' · v' + VERSIONE_MOTORE;
-    try {
-      const m = chrome.runtime.getManifest().version;
-      if (m !== VERSIONE_MOTORE) ver += ` (manifest ${m}: premi ↻ sull'estensione)`;
-    } catch (_) {}
-    toast(
-      (total ? `✔ Compilati ${total} campi${extra}` : 'Nessun campo riconosciuto in questa pagina') + statoScheda + avviso + ver + ' · tocca per i dettagli',
-      !total
-    );
+    toast(riga1 + '\n' + pezzi.join(' · '), !total || /^⛔/.test(riga1));
   }
 
   /* ------------------------------------------------------------------ */
@@ -3030,7 +3142,8 @@
       .filter((el) => isVisible(el) && !el.disabled && !['hidden', 'checkbox', 'radio', 'file', 'submit', 'button'].includes(el.type))
       // aria-invalid conta solo se c'è davvero un messaggio d'errore visibile: molti componenti
       // (Tombola) lo lasciano a "true" anche quando il campo è a posto
-      .filter((el) => !String(el.value || '').trim() || (el.getAttribute('aria-invalid') === 'true' && testoErrore(el)));
+      .filter((el) => (contenitoreTendina(el) ? !tendinaHaValore(el) : !String(el.value || '').trim())
+        || (el.getAttribute('aria-invalid') === 'true' && testoErrore(el)));
   }
 
   /** Motivo per cui NON si può proseguire da soli, oppure stringa vuota. */
@@ -3172,7 +3285,8 @@
     const nota = (passi ? ` · ${passi} step avanzati` : '') + (schedeOk ? ` · ${schedeOk} schede completate ✔` : '');
     return {
       ...ultimo, filled, passi, motivo, wizard: true,
-      docMsg: (ultimo.docMsg || '') + nota + (motivo ? ` · fermato: ${motivo}` : '')
+      docMsg: (ultimo.docMsg || '') + nota + (motivo ? ` · fermato: ${motivo}` : ''),
+      uploaded: ultimo.uploaded || 0, manuali: ultimo.manuali || [], nickname: ultimo.nickname || ''
     };
   }
 
