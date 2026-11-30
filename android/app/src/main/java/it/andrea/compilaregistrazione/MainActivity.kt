@@ -26,6 +26,8 @@ class MainActivity : AppCompatActivity() {
 
     private val fileChooserCode = 1001
     private val homePage = "https://www.google.com"
+    private val prefs by lazy { getSharedPreferences("browser", MODE_PRIVATE) }
+    private var ultimoIndietro = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -53,7 +55,14 @@ class MainActivity : AppCompatActivity() {
         // Tenendo premuto ⚡ si apre il registro dei problemi
         findViewById<Button>(R.id.btnFill).setOnLongClickListener { mostraDiagnostica(); true }
 
-        web.loadUrl(savedInstanceState?.getString("url") ?: homePage)
+        // Come Chrome: si riparte da dove eri rimasto. Se Android aveva chiuso l'app per liberare
+        // memoria (mentre leggevi un SMS o sceglievi una foto) si ripristina anche la cronologia;
+        // se l'app era stata chiusa del tutto si riapre almeno l'ultima pagina visitata.
+        val ripristinata = savedInstanceState?.let { web.restoreState(it) } != null
+        if (!ripristinata) {
+            val ultimo = savedInstanceState?.getString("url") ?: prefs.getString("ultimoUrl", null)
+            web.loadUrl(ultimo?.takeIf { it.startsWith("http") } ?: homePage)
+        }
     }
 
     private fun normalizeUrl(raw: String): String {
@@ -95,6 +104,7 @@ class MainActivity : AppCompatActivity() {
             // Le SPA cambiano pagina senza ricaricare: reinietta quando cambia l'indirizzo
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
                 urlBar.setText(url)
+                if (url.startsWith("http")) prefs.edit().putString("ultimoUrl", url).apply()
                 view.postDelayed({ injectEngine() }, 600)
             }
 
@@ -114,13 +124,21 @@ class MainActivity : AppCompatActivity() {
 
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val u = request.url.toString()
-                // Schemi non web (banca, app esterne): li passa al sistema
-                if (!u.startsWith("http")) {
+                if (u.startsWith("http")) return false   // i siti restano sempre qui dentro
+                // intent:// (link "apri nell'app"): se c'è un indirizzo web di ripiego si resta qui
+                if (u.startsWith("intent:")) {
                     return try {
-                        startActivity(Intent(Intent.ACTION_VIEW, request.url)); true
+                        val intent = Intent.parseUri(u, Intent.URI_INTENT_SCHEME)
+                        val ripiego = intent.getStringExtra("browser_fallback_url")
+                        if (ripiego != null && ripiego.startsWith("http")) view.loadUrl(ripiego)
+                        else startActivity(intent)
+                        true
                     } catch (e: Exception) { true }
                 }
-                return false
+                // Schemi non web (tel:, mailto:, app della banca): li passa al sistema
+                return try {
+                    startActivity(Intent(Intent.ACTION_VIEW, request.url)); true
+                } catch (e: Exception) { true }
             }
         }
 
@@ -223,11 +241,28 @@ class MainActivity : AppCompatActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        web.saveState(outState)          // cronologia avanti/indietro, come una scheda di Chrome
         outState.putString("url", web.url)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // I cookie (accessi, sessioni, passi della registrazione) si scrivono subito su disco:
+        // se Android chiude l'app in background, tornando si è ancora dentro al sito
+        CookieManager.getInstance().flush()
+        web.url?.takeIf { it.startsWith("http") }?.let { prefs.edit().putString("ultimoUrl", it).apply() }
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (web.canGoBack()) web.goBack() else @Suppress("DEPRECATION") super.onBackPressed()
+        if (web.canGoBack()) { web.goBack(); return }
+        // Niente più pagine indietro: per uscire serve un secondo tocco, così non si esce per sbaglio
+        val ora = System.currentTimeMillis()
+        if (ora - ultimoIndietro < 2000) {
+            @Suppress("DEPRECATION") super.onBackPressed()
+        } else {
+            ultimoIndietro = ora
+            Toast.makeText(this, "Premi di nuovo Indietro per uscire", Toast.LENGTH_SHORT).show()
+        }
     }
 }

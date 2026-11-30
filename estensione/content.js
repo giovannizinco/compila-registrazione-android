@@ -2044,32 +2044,98 @@
     return [];
   }
 
+  /** Righe di servizio di una tendina ("Caricamento…", "Nessun risultato"): non sono voci da scegliere. */
+  const RIGA_SERVIZIO = /^(caricamento|loading|ricerca in corso|ricerca\.*$|searching|nessun|no items|no results|not found|digita|type to search|inserisci almeno|scrivi almeno)/i;
+  const vociVere = (opts) => opts.filter((o) => {
+    if (o.classList?.contains('ng-option-disabled') || o.getAttribute?.('aria-disabled') === 'true') return false;
+    const t = (o.textContent || '').trim();
+    return t && !RIGA_SERVIZIO.test(t);
+  });
+
+  /**
+   * Nelle tendine con ricerca (ng-select, select2, vue-select…) il testo scritto è solo la ricerca:
+   * la scelta vera compare in un elemento a parte (.ng-value…). Se il campo è uno di questi, conta
+   * solo quello; il testo nell'input da solo non vuol dire che la voce sia stata scelta.
+   */
+  function contenitoreTendina(el) {
+    return el.closest?.('.ng-select, .select2-container, .v-select, .choices, .ts-wrapper, .ant-select, .el-select, .MuiAutocomplete-root') || null;
+  }
+  function tendinaMostra(el, nc) {
+    const box = contenitoreTendina(el);
+    if (!box) return null;   // non è una tendina con ricerca: decide il valore dell'input
+    const pref = nc.slice(0, Math.min(4, nc.length));
+    for (const v of box.querySelectorAll('.ng-value, .ng-value-label, .select2-selection__rendered, .vs__selected, .choices__item--selectable, .ts-control .item, .ant-select-selection-item, .el-select__selected-item')) {
+      if (pref && norm(v.textContent).includes(pref)) return true;
+    }
+    return false;
+  }
+  /** true se una tendina con ricerca mostra già una voce scelta (il suo input resta vuoto). */
+  function tendinaHaValore(el) {
+    const box = contenitoreTendina(el);
+    if (!box) return false;
+    return Array.from(box.querySelectorAll('.ng-value, .vs__selected, .ts-control .item, .ant-select-selection-item, .choices__list--single .choices__item--selectable, .el-select__selected-item'))
+      .some((v) => (v.textContent || '').trim());
+  }
+  function sceltaFatta(el, nc) {
+    const t = tendinaMostra(el, nc);
+    if (t !== null) return t;
+    return Boolean(el.value) && norm(el.value).includes(nc.slice(0, 3));
+  }
+
   /** Gestione combobox / autocomplete custom (div, ul, datalist...). */
   async function fillCombobox(el, def, value) {
     const cands = candidatesFor(def, value);
+    const conRicerca = Boolean(contenitoreTendina(el));
     for (const c of cands) {
+      const nc = norm(c);
       setTextValueNoBlur(el, c);
+      // Le liste che cercano sul server (comuni) possono metterci qualche secondo, sul telefono di più:
+      // si aspetta finché compaiono voci vere, non le righe "Caricamento…"
+      let opts = [];
+      const t0 = Date.now();
       await sleep(DROPDOWN_WAIT);
-      const opts = findDropdownOptions(el);
+      while (true) {
+        opts = vociVere(findDropdownOptions(el));
+        const tuttoQui = opts.some((o) => norm(o.textContent).startsWith(nc) || looseEquals(o.textContent, c));
+        if (tuttoQui || (opts.length && Date.now() - t0 > 1500) || Date.now() - t0 > 6000) break;
+        await sleep(250);
+      }
       if (opts.length) {
-        const nc = norm(c);
         const pick = opts.find((o) => looseEquals(o.textContent, c))
+          || opts.find((o) => norm(o.textContent).startsWith(nc + ' ') || norm(o.textContent).startsWith(nc + '('))
           || opts.find((o) => norm(o.textContent).startsWith(nc))
           || opts.find((o) => norm(o.textContent).includes(nc))
-          || opts[0];
-        pick.scrollIntoView?.({ block: 'nearest' });
-        realClick(pick);
-        await sleep(100);
-        if (el.value && norm(el.value).includes(nc.slice(0, 3))) return true;
+          || (conRicerca ? null : opts[0]);
+        if (pick) {
+          pick.scrollIntoView?.({ block: 'nearest' });
+          realClick(pick);
+          await sleep(200);
+          if (sceltaFatta(el, nc)) { if (!conRicerca) { fire(el, 'change'); } return true; }
+          // ng-select sceglie anche con Invio sulla voce evidenziata
+          try { pick.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); } catch (_) {}
+          fire(el, 'keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13 });
+          await sleep(200);
+          if (sceltaFatta(el, nc)) return true;
+        }
       }
-      // Fallback: ArrowDown + Enter
-      fire(el, 'keydown', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, which: 40 });
-      fire(el, 'keyup', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, which: 40 });
-      await sleep(80);
-      fire(el, 'keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13 });
-      fire(el, 'keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13 });
+      // Ultima prova: freccia giù + Invio (solo se la prima voce è quella giusta, nelle tendine con ricerca)
+      const primo = opts[0];
+      if (!conRicerca || (primo && norm(primo.textContent).startsWith(nc))) {
+        fire(el, 'keydown', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, which: 40 });
+        fire(el, 'keyup', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, which: 40 });
+        await sleep(80);
+        fire(el, 'keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13 });
+        fire(el, 'keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13 });
+        await sleep(150);
+        if (sceltaFatta(el, nc)) { if (!conRicerca) { fire(el, 'change'); fire(el, 'blur'); el.blur(); } return true; }
+      }
+      fire(el, 'keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27 });
       await sleep(100);
-      if (el.value) { fire(el, 'change'); fire(el, 'blur'); el.blur(); return true; }
+    }
+    if (conRicerca) {
+      // Non è stata scelta nessuna voce: lo si dice invece di fingere che sia compilato
+      markManual(el, (def && def.key) || 'scelta dalla lista');
+      return false;
     }
     // Se nessuna opzione è comparsa, lascia il testo digitato
     fire(el, 'change'); fire(el, 'blur'); el.blur();
@@ -2186,7 +2252,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.71'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.72'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
@@ -2366,6 +2432,7 @@
       if (el.tagName === 'SELECT') return !el.value;
       if (el.type === 'radio') return !Array.from(el.getRootNode().querySelectorAll(`input[type="radio"][name="${CSS.escape(el.name || '')}"]`)).some((r) => r.checked);
       if (el.__crWidgetSelect) return (el.textContent || '').trim() === el.__crOrigText;
+      if (tendinaHaValore(el)) return false;   // ng-select & co.: la scelta non sta nell'input
       return !(el.isContentEditable ? el.textContent : el.value);
     };
     const attempts = new Map(); // elemento → tentativi fatti
@@ -2479,6 +2546,7 @@
         // Campi spariti col cambio di passo, o che intanto risultano compilati, non sono problemi
         if (!el.isConnected) continue;
         if (String(el.value || '').trim() || (el.tagName === 'SELECT' && el.selectedIndex > 0)) continue;
+        if (tendinaHaValore(el)) continue;
         // Widget senza value (div di Material UI e simili): se il testo non è più il segnaposto è a posto
         if (!['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName)) {
           const testo = norm(el.textContent || '');
