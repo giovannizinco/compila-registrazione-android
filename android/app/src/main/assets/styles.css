@@ -136,3 +136,14 @@
     line-height: 1.45 !important;
   }
 }
+
+/* Sul telefono non esiste il "passaggio del mouse": dopo un tocco il pulsante resterebbe aperto
+   ("CCompila Form" sopra il riepilogo). Lì si allarga solo mentre lavora. */
+@media (hover: none) {
+  #cr-autofill-btn:hover:not(.cr-busy) .cr-lbl,
+  #cr-autofill-btn:focus-visible:not(.cr-busy) .cr-lbl {
+    max-width: 0 !important;
+    opacity: 0 !important;
+    padding-right: 0 !important;
+  }
+}

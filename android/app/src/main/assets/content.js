@@ -1737,6 +1737,18 @@
   const isPlaceholderOption = (o) => !o.value || o.value === '-1' || o.value === '0' && /selez|scegli|select|choose|-{2,}/i.test(o.textContent)
     || /^(seleziona|scegli|select|choose|-+|\.\.\.|)$/i.test((o.textContent || '').trim()) || o.disabled;
 
+  /**
+   * Un select è "vuoto" se non ha una voce vera scelta. Non basta guardare il valore: molti siti
+   * mettono "Seleziona" con valore "0" o "-1", e il campo sembrava già compilato (comune di nascita
+   * mai ritentato, riepilogo "Tutto compilato" con il sito che dice "Inserisci il comune").
+   */
+  function selectVuoto(el) {
+    if (!el || el.tagName !== 'SELECT') return false;
+    if (!el.value) return true;
+    const o = el.options[el.selectedIndex];
+    return !o || isPlaceholderOption(o);
+  }
+
   /** Cerca l'opzione migliore fra i candidati (match esatto → prefisso/contenimento → opzione contenuta nel candidato). */
   function findOption(options, cands) {
     // "__FIRST_OPTION__" è l'ultima spiaggia: prima si provano davvero tutti i candidati
@@ -2270,7 +2282,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.75'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.76'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
@@ -2497,7 +2509,7 @@
     // Passaggi successivi: campi comparsi DOPO (step sbloccati) e campi rimasti vuoti perché le loro
     // opzioni si caricano in ritardo (es. "Comune di nascita" che dipende dalla provincia scelta).
     const isEmpty = (el) => {
-      if (el.tagName === 'SELECT') return !el.value;
+      if (el.tagName === 'SELECT') return selectVuoto(el);
       if (el.type === 'radio') return !Array.from(el.getRootNode().querySelectorAll(`input[type="radio"][name="${CSS.escape(el.name || '')}"]`)).some((r) => r.checked);
       if (el.__crWidgetSelect) return (el.textContent || '').trim() === el.__crOrigText;
       if (tendinaHaValore(el)) return false;   // ng-select & co.: la scelta non sta nell'input
@@ -2555,7 +2567,7 @@
       for (let giro = 0; giro < 2; giro++) {
         const vuoti = planFill(collectFields(), profile).filter((p) => {
           const el = p.d.el;
-          if (el.tagName === 'SELECT') return !el.value;
+          if (el.tagName === 'SELECT') return selectVuoto(el);
           if (['INPUT', 'TEXTAREA'].includes(el.tagName)) return false;
           return segnaposto(el);   // tendine custom rimaste sul "Per favore seleziona"
         });
@@ -2613,7 +2625,7 @@
       for (const el of failed) {
         // Campi spariti col cambio di passo, o che intanto risultano compilati, non sono problemi
         if (!el.isConnected) continue;
-        if (String(el.value || '').trim() || (el.tagName === 'SELECT' && el.selectedIndex > 0)) continue;
+        if (el.tagName === 'SELECT' ? !selectVuoto(el) : String(el.value || '').trim()) continue;
         if (tendinaHaValore(el)) continue;
         // Widget senza value (div di Material UI e simili): se il testo non è più il segnaposto è a posto
         if (!['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName)) {
@@ -2675,7 +2687,7 @@
       if (!el) return true;
       if (!el.isConnected) return false;
       let pieno = contenitoreTendina(el) ? tendinaHaValore(el)
-        : (!!String(el.value || '').trim() || (el.tagName === 'SELECT' && el.selectedIndex > 0));
+        : (el.tagName === 'SELECT' ? !selectVuoto(el) : !!String(el.value || '').trim());
       if (!pieno && !['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName)) {
         const testo = norm(el.textContent || '');
         pieno = !!testo && !/selezion|scegli|choose|^select/.test(testo);
@@ -2738,7 +2750,7 @@
     const chiave = (x) => norm(x).replace(/\b(di|del|della|dello|dei|il|la|lo|le|i|gli)\b/g, ' ').replace(/\s+/g, ' ').trim();
     const aggiungi = (x) => { const v = umano(x); if (v && !daFare.some((d) => chiave(d) === chiave(v))) daFare.push(v); };
     try {
-      const vuoti = campiObbligatoriVuoti().filter((el) => !tendinaHaValore(el));
+      const vuoti = [...new Set([...campiObbligatoriVuoti(), ...campiConErrore()])].filter((el) => !tendinaHaValore(el));
       vuoti.forEach((el) => aggiungi(nomeBreve(el) || 'un campo obbligatorio'));
       REPORT.note.push(vuoti.length ? `scheda incompleta: ${vuoti.length} campi obbligatori vuoti` : 'scheda completata: nessun campo obbligatorio vuoto');
     } catch (e) { segnala('controllo scheda', e); }
@@ -3142,8 +3154,22 @@
       .filter((el) => isVisible(el) && !el.disabled && !['hidden', 'checkbox', 'radio', 'file', 'submit', 'button'].includes(el.type))
       // aria-invalid conta solo se c'è davvero un messaggio d'errore visibile: molti componenti
       // (Tombola) lo lasciano a "true" anche quando il campo è a posto
-      .filter((el) => (contenitoreTendina(el) ? !tendinaHaValore(el) : !String(el.value || '').trim())
+      .filter((el) => (contenitoreTendina(el) ? !tendinaHaValore(el)
+        : el.tagName === 'SELECT' ? selectVuoto(el) : !String(el.value || '').trim())
         || (el.getAttribute('aria-invalid') === 'true' && testoErrore(el)));
+  }
+
+  /**
+   * Campi che il sito stesso segnala come sbagliati o mancanti ("Inserisci il comune di nascita"),
+   * anche se non hanno l'attributo required: finiscono nel riepilogo fra le cose da fare.
+   */
+  function campiConErrore() {
+    return Array.from(document.querySelectorAll('input, select, textarea'))
+      .filter((el) => isVisible(el) && !el.disabled && !['hidden', 'checkbox', 'radio', 'file', 'submit', 'button'].includes(el.type))
+      .filter((el) => {
+        const vuoto = contenitoreTendina(el) ? !tendinaHaValore(el) : el.tagName === 'SELECT' ? selectVuoto(el) : !String(el.value || '').trim();
+        return vuoto && testoErrore(el);
+      });
   }
 
   /** Motivo per cui NON si può proseguire da soli, oppure stringa vuota. */
