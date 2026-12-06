@@ -214,8 +214,6 @@
     /* Pulsanti */
     button { border-radius: 12px; transition: transform .08s ease, filter .15s, background .15s; }
     button:active { transform: scale(.98); }
-    #save { background: var(--grad); box-shadow: 0 6px 16px rgba(79, 70, 229, .3); }
-    #save:hover { background: var(--grad); filter: brightness(1.06); }
     #fill { background: #161a2b; }
     #clear, button.secondary { background: #eceef6; color: var(--text); }
     button.secondary:hover, #clear:hover { background: #e2e5f1; }
@@ -248,6 +246,24 @@
     html.mobile input, html.mobile select, html.mobile textarea { border-radius: 12px; }
     html.mobile button { border-radius: 14px; }
     html.mobile .entry .btns button { min-height: 38px !important; min-width: 44px; font-size: 16px !important; padding: 6px 10px !important; }
+
+    /* Barra dei comandi, allineata all'app: Compila sfumato e grande, Dati e Salva tenui */
+    .cr-barra button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+    .cr-barra .ic { width: 18px; height: 18px; flex: 0 0 18px; }
+    .cr-barra #fill { flex: 1.6; background: var(--grad); color: #fff; font-size: 14px; box-shadow: 0 6px 16px rgba(79, 70, 229, .3); }
+    .cr-barra #fill:hover { filter: brightness(1.06); background: var(--grad); }
+    .cr-barra #import, .cr-barra #save { flex: 1; background: var(--soft); color: var(--accent-dark); box-shadow: none; }
+    .cr-barra #import:hover, .cr-barra #save:hover { background: #e0e3ff; filter: none; }
+    .cr-barra #clear { flex: 0 0 44px; background: #fdecec; color: var(--err); padding: 9px 0; }
+    /* Nell'estensione la barra resta fissa in fondo alla finestra, come nell'app */
+    html:not(.mobile) .cr-barra {
+      position: sticky; bottom: 0; z-index: 6; margin: 4px -14px 0; padding: 10px 14px;
+      background: rgba(255, 255, 255, .96); border-top: 1px solid var(--border);
+      box-shadow: 0 -6px 18px rgba(22, 26, 43, .06);
+    }
+    /* Nell'app Compila e Dati stanno nella barra in basso dell'app: qui resta Salva a tutta larghezza */
+    html.mobile .cr-barra #save { flex: 1 1 auto !important; background: var(--grad); color: #fff; box-shadow: 0 6px 16px rgba(79, 70, 229, .3); }
+    html.mobile .cr-barra #clear { flex: 0 0 52px !important; }
   </style>
 </head>
 <body>
@@ -514,11 +530,12 @@
       </div>
     </fieldset>
 
-    <div class="actions">
-      <button type="submit" id="save" title="I dati si salvano da soli mentre scrivi; questo pulsante li salva subito">💾 Salva dati</button>
-      <button type="button" id="fill">⚡ Compila questa pagina</button>
-      <button type="button" id="import" class="secondary" title="Legge i campi già compilati nella pagina aperta e li salva nel profilo">📥 Importa dalla pagina</button>
-      <button type="button" id="clear" title="Cancella tutti i dati salvati">🗑</button>
+    <!-- Barra dei comandi: come la barra in basso dell'app (Compila · Dati · Salva) -->
+    <div class="actions cr-barra">
+      <button type="button" id="fill" title="Compila la pagina aperta con i dati del profilo"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path fill="#FFD43B" d="M7,2v11h3v9l7,-12h-4l4,-8z"/></svg><span>Compila</span></button>
+      <button type="button" id="import" class="secondary" title="Legge i campi già compilati nella pagina aperta e li salva nel profilo"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19,9h-4V3H9v6H5l7,7 7,-7zM5,18v2h14v-2H5z"/></svg><span>Dati</span></button>
+      <button type="submit" id="save" class="secondary" title="I dati si salvano da soli mentre scrivi; questo pulsante li salva subito"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M17,3H5c-1.11,0 -2,0.9 -2,2v14c0,1.1 0.89,2 2,2h14c1.1,0 2,-0.9 2,-2V7l-4,-4zM12,19c-1.66,0 -3,-1.34 -3,-3s1.34,-3 3,-3 3,1.34 3,3 -1.34,3 -3,3zM15,9H5V5h10v4z"/></svg><span>Salva</span></button>
+      <button type="button" id="clear" title="Cancella tutti i dati salvati" aria-label="Cancella tutti i dati"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M6,19c0,1.1 0.9,2 2,2h8c1.1,0 2,-0.9 2,-2V7H6v12zM19,4h-3.5l-1,-1h-5l-1,1H5v2h14V4z"/></svg></button>
     </div>
     <div class="actions" style="margin-top:8px">
       <button type="button" id="exportProfile" class="secondary">⬇ Esporta tutto (JSON)</button>
