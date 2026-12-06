@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Barra in basso: bianca, con una riga sottile in alto -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item><shape><solid android:color="@color/divisore" /></shape></item>
+    <item android:top="1dp"><shape><solid android:color="@color/superficie" /></shape></item>
+</layer-list>

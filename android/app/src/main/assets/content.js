@@ -2453,7 +2453,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.81'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.82'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   function generatePassword(len, symbols) {
@@ -3522,8 +3522,15 @@
       t.id = 'cr-autofill-toast';
       document.documentElement.appendChild(t);
     }
-    t.textContent = msg;
-    t.classList.toggle('cr-error', isError);
+    // Riga 1 in evidenza (l'esito), le altre più piccole (numeri, versione)
+    const [riga1, ...resto] = String(msg).split('\n');
+    const titolo = document.createElement('b'); titolo.className = 'cr-t1'; titolo.textContent = riga1;
+    const sotto = document.createElement('span'); sotto.className = 'cr-t2'; sotto.textContent = resto.join('\n');
+    t.replaceChildren(titolo, ...(resto.length ? [sotto] : []));
+    // Colore di stato: verde = tutto ok, giallo = da controllare, rosso = bloccato
+    const stato = /^⛔/.test(riga1) || isError ? 'cr-error' : /^⚠/.test(riga1) ? 'cr-warn' : /^(✅|✔|↻)/.test(riga1) ? 'cr-ok' : 'cr-info';
+    t.classList.remove('cr-error', 'cr-warn', 'cr-ok', 'cr-info');
+    t.classList.add(stato);
     t.classList.add('cr-show');
     t.style.cursor = 'pointer';
     t.onclick = () => { try { showTextPanel(testoReport()); } catch (e) { console.warn(e); } };

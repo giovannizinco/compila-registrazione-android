@@ -14,11 +14,11 @@
   padding: 0 !important;
   border: 0 !important;
   border-radius: 999px !important;
-  background: linear-gradient(135deg, #004DFF, #750787) !important;
+  background: linear-gradient(135deg, #4f46e5, #7c3aed) !important;
   color: #fff !important;
   font: 700 14px/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif !important;
   cursor: pointer !important;
-  box-shadow: 0 6px 18px rgba(80, 20, 160, .35), inset 0 0 0 2px rgba(255, 255, 255, .18) !important;
+  box-shadow: 0 8px 20px rgba(79, 70, 229, .4), inset 0 0 0 2px rgba(255, 255, 255, .2) !important;
   opacity: .85 !important;
   transition: opacity .15s ease, box-shadow .15s ease, transform .15s ease !important;
   user-select: none !important;
@@ -83,32 +83,55 @@
   all: initial !important;
   position: fixed !important;
   right: 20px !important;
-  bottom: 68px !important;
+  bottom: 72px !important;
   z-index: 2147483647 !important;
-  max-width: 340px !important;
-  padding: 10px 14px !important;
-  white-space: pre-line !important;   /* riga 1: esito · riga 2: numeri */
-  border-radius: 10px !important;
-  background: #111827 !important;
+  max-width: 360px !important;
+  box-sizing: border-box !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 3px !important;
+  padding: 12px 16px 12px 18px !important;
+  border-radius: 16px !important;
+  background: rgba(22, 26, 43, .94) !important;
+  -webkit-backdrop-filter: blur(10px) !important;
+  backdrop-filter: blur(10px) !important;
   color: #fff !important;
   font: 500 13px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif !important;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, .25) !important;
+  box-shadow: 0 12px 32px rgba(22, 26, 43, .35), inset 0 0 0 1px rgba(255, 255, 255, .06) !important;
+  border-left: 5px solid #7c3aed !important;
   opacity: 0 !important;
-  transform: translateY(8px) !important;
+  transform: translateY(10px) scale(.98) !important;
   pointer-events: none !important;
-  transition: opacity .2s ease, transform .2s ease !important;
+  transition: opacity .22s ease, transform .22s ease !important;
+}
+
+#cr-autofill-toast .cr-t1 {
+  all: initial !important;
+  display: block !important;
+  color: #fff !important;
+  font: 700 14px/1.35 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif !important;
+  white-space: pre-line !important;
+}
+
+#cr-autofill-toast .cr-t2 {
+  all: initial !important;
+  display: block !important;
+  color: rgba(255, 255, 255, .66) !important;
+  font: 500 11.5px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif !important;
+  white-space: pre-line !important;
 }
 
 #cr-autofill-toast.cr-show {
   opacity: 1 !important;
-  transform: translateY(0) !important;
+  transform: translateY(0) scale(1) !important;
   pointer-events: auto !important;   /* si tocca per aprire la diagnostica */
 }
 
-#cr-autofill-toast.cr-error {
-  background: #b91c1c !important;
-}
-
+/* Colore di stato a sinistra */
+#cr-autofill-toast.cr-ok    { border-left-color: #10b981 !important; }
+#cr-autofill-toast.cr-warn  { border-left-color: #f59e0b !important; }
+#cr-autofill-toast.cr-error { border-left-color: #ef4444 !important; background: rgba(69, 10, 10, .95) !important; }
+#cr-autofill-toast.cr-info  { border-left-color: #7c3aed !important; }
 
 /* Schermi piccoli e touch (app Android, Chrome da telefono): tutto più grande e a tutta larghezza */
 @media (max-width: 640px), (pointer: coarse) {
@@ -131,10 +154,12 @@
     right: 10px !important;
     bottom: 80px !important;
     max-width: none !important;
-    padding: 14px 16px !important;
-    font-size: 15px !important;
-    line-height: 1.45 !important;
+    padding: 14px 16px 14px 18px !important;
   }
+
+  #cr-autofill-toast .cr-t1 { font-size: 15.5px !important; }
+  #cr-autofill-toast .cr-t2 { font-size: 12.5px !important; }
+
 }
 
 /* Sul telefono non esiste il "passaggio del mouse": dopo un tocco il pulsante resterebbe aperto

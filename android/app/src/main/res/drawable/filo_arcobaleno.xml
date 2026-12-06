@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Filo arcobaleno sotto la barra in alto: il richiamo al logo MANS (6 colori della bandiera) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="120dp" android:height="3dp"
+    android:viewportWidth="120" android:viewportHeight="3">
+    <path android:pathData="M0,0h120v3h-120z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="0" android:startY="0" android:endX="120" android:endY="0">
+                <item android:offset="0" android:color="#E40303" />
+                <item android:offset="0.2" android:color="#FF8C00" />
+                <item android:offset="0.4" android:color="#FFED00" />
+                <item android:offset="0.6" android:color="#008026" />
+                <item android:offset="0.8" android:color="#004DFF" />
+                <item android:offset="1" android:color="#750787" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

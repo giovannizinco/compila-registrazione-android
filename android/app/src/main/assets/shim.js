@@ -11,6 +11,14 @@
   if (window.chrome && window.chrome.__crShim) return;
 
   const bridge = typeof CRBridge !== 'undefined' ? CRBridge : null;
+
+  // Nell'app c'è già il pulsante "Compila" in basso: la "C" sulla pagina compare solo mentre il
+  // motore lavora (conto alla rovescia "Avanti tra 3…", tocco per fermare), così non copre il sito
+  try {
+    const st = document.createElement('style');
+    st.textContent = '#cr-autofill-btn:not(.cr-busy){display:none!important}';
+    (document.head || document.documentElement).appendChild(st);
+  } catch (_) {}
   const PEZZO = 64 * 1024;   // il ponte JS↔Java non regge più di ~1 MB per chiamata
 
   /** Legge solo le chiavi chieste (se il ponte lo sa fare): le foto del documento restano in Java. */

@@ -1,71 +1,117 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  Schermata del browser. Stile unico con estensione e Profilo:
+  indaco → viola (#4F46E5 → #7C3AED), filo arcobaleno MANS, superfici chiare e morbide.
+-->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
+    android:background="@color/superficie"
     android:fitsSystemWindows="true">
 
+    <!-- Barra in alto: indietro · indirizzo a pillola (lucchetto + ricarica) · schede -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
+        android:layout_height="60dp"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:padding="4dp"
-        android:background="#F3F4F6">
+        android:paddingStart="6dp"
+        android:paddingEnd="10dp"
+        android:background="@color/superficie">
 
         <ImageButton
             android:id="@+id/btnBack"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/indietro"
-            android:src="@android:drawable/ic_media_previous" />
+            android:src="@drawable/ic_indietro" />
 
-        <ImageButton
-            android:id="@+id/btnReload"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/ricarica"
-            android:src="@android:drawable/ic_menu_rotate" />
-
-        <EditText
-            android:id="@+id/urlBar"
+        <LinearLayout
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
+            android:layout_height="44dp"
             android:layout_weight="1"
-            android:hint="@string/indirizzo"
-            android:imeOptions="actionGo"
-            android:inputType="textUri"
-            android:singleLine="true"
-            android:selectAllOnFocus="true"
-            android:maxLines="1"
-            android:textSize="14sp"
-            android:autofillHints="" />
+            android:layout_marginStart="2dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingStart="14dp"
+            android:paddingEnd="4dp"
+            android:background="@drawable/bg_omnibox">
+
+            <ImageView
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:alpha="0.6"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_lucchetto" />
+
+            <EditText
+                android:id="@+id/urlBar"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:layout_marginStart="8dp"
+                android:background="@null"
+                android:hint="@string/indirizzo"
+                android:textColorHint="@color/testo_tenue"
+                android:textColor="@color/testo"
+                android:imeOptions="actionGo"
+                android:inputType="textUri"
+                android:singleLine="true"
+                android:selectAllOnFocus="true"
+                android:maxLines="1"
+                android:textSize="15sp"
+                android:autofillHints="" />
+
+            <ImageButton
+                android:id="@+id/btnReload"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:padding="8dp"
+                android:scaleType="fitCenter"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/ricarica"
+                android:src="@drawable/ic_ricarica" />
+        </LinearLayout>
 
         <!-- Contatore delle schede, come il quadratino di Chrome: toccalo per vederle tutte -->
         <TextView
             android:id="@+id/btnTabs"
-            android:layout_width="30dp"
-            android:layout_height="30dp"
-            android:layout_marginStart="6dp"
-            android:layout_marginEnd="4dp"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:layout_marginStart="12dp"
             android:background="@drawable/contatore_schede"
+            android:foreground="?attr/selectableItemBackgroundBorderless"
             android:gravity="center"
             android:text="1"
-            android:textColor="#111827"
+            android:textColor="@color/testo"
             android:textSize="13sp"
             android:textStyle="bold"
             android:contentDescription="@string/schede" />
     </LinearLayout>
 
-    <ProgressBar
-        android:id="@+id/progress"
-        style="?android:attr/progressBarStyleHorizontal"
+    <!-- Filo arcobaleno (logo MANS) e, sopra, la barra di caricamento -->
+    <FrameLayout
         android:layout_width="match_parent"
-        android:layout_height="3dp"
-        android:max="100"
-        android:visibility="gone" />
+        android:layout_height="3dp">
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:alpha="0.85"
+            android:background="@drawable/filo_arcobaleno" />
+
+        <ProgressBar
+            android:id="@+id/progress"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:max="100"
+            android:progressDrawable="@drawable/progresso"
+            android:visibility="gone" />
+    </FrameLayout>
 
     <!-- Qui dentro stanno le schede: una WebView per scheda, visibile solo quella attiva -->
     <FrameLayout
@@ -74,44 +120,89 @@
         android:layout_height="0dp"
         android:layout_weight="1" />
 
+    <!-- Barra in basso: Compila (principale) · Dati · Profilo -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
-        android:padding="6dp"
-        android:background="#F3F4F6">
+        android:gravity="center_vertical"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:paddingTop="10dp"
+        android:paddingBottom="10dp"
+        android:background="@drawable/bg_barra_basso">
 
-        <Button
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/btnFill"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="2"
+            android:layout_height="52dp"
+            android:layout_weight="1.6"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:background="@drawable/bg_compila"
+            app:backgroundTint="@null"
             android:maxLines="1"
-            android:textSize="13sp"
-            android:text="@string/compila" />
+            android:text="@string/compila"
+            android:textAllCaps="false"
+            android:textColor="#FFFFFF"
+            android:textSize="16sp"
+            android:textStyle="bold"
+            android:letterSpacing="0.01"
+            app:icon="@drawable/ic_fulmine"
+            app:iconTint="#FFD43B"
+            app:iconGravity="textStart"
+            app:iconPadding="8dp"
+            android:stateListAnimator="@null"
+            android:elevation="4dp" />
 
-        <Button
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/btnImport"
-            style="?attr/materialButtonOutlinedStyle"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
+            android:layout_height="52dp"
             android:layout_weight="1"
-            android:layout_marginStart="6dp"
+            android:layout_marginStart="8dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:background="@drawable/bg_secondario"
+            app:backgroundTint="@null"
             android:maxLines="1"
-            android:textSize="13sp"
-            android:insetLeft="0dp"
-            android:insetRight="0dp"
-            android:text="@string/importa" />
+            android:text="@string/importa"
+            android:textAllCaps="false"
+            android:textColor="@color/su_tenue"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            app:icon="@drawable/ic_scarica"
+            app:iconTint="@color/su_tenue"
+            app:iconGravity="textStart"
+            app:iconSize="18dp"
+            app:iconPadding="4dp"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp"
+            android:stateListAnimator="@null" />
 
-        <Button
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/btnProfile"
-            style="?attr/materialButtonOutlinedStyle"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
+            android:layout_height="52dp"
             android:layout_weight="1"
-            android:layout_marginStart="6dp"
+            android:layout_marginStart="8dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:background="@drawable/bg_secondario"
+            app:backgroundTint="@null"
             android:maxLines="1"
-            android:textSize="13sp"
-            android:text="@string/profilo" />
+            android:text="@string/profilo"
+            android:textAllCaps="false"
+            android:textColor="@color/su_tenue"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            app:icon="@drawable/ic_profilo"
+            app:iconTint="@color/su_tenue"
+            app:iconGravity="textStart"
+            app:iconSize="18dp"
+            app:iconPadding="4dp"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp"
+            android:stateListAnimator="@null" />
     </LinearLayout>
 </LinearLayout>

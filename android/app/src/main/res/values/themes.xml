@@ -1,5 +1,31 @@
-<resources>
-    <style name="Theme.CompilaRegistrazione" parent="Theme.Material3.DayNight">
-        <item name="colorPrimary">#2563EB</item>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- Browser: niente barra del titolo (c'è la barra dell'indirizzo), colori del marchio -->
+    <style name="Theme.CompilaRegistrazione" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/marchio</item>
+        <item name="colorSecondary">@color/marchio_2</item>
+        <item name="colorAccent">@color/marchio</item>
+        <item name="colorControlNormal">@color/testo</item>
+        <item name="android:windowBackground">@color/superficie</item>
+        <item name="android:statusBarColor">@color/superficie</item>
+        <item name="android:navigationBarColor">@color/superficie</item>
+        <item name="android:windowLightStatusBar">@bool/barre_chiare</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">@bool/barre_chiare</item>
+        <item name="alertDialogTheme">@style/Theme.CompilaRegistrazione.Dialogo</item>
+    </style>
+
+    <!-- Profilo: l'intestazione è la fascia sfumata della pagina; la barra di stato ne prende il colore -->
+    <style name="Theme.CompilaRegistrazione.Profilo" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/marchio</item>
+        <item name="colorSecondary">@color/marchio_2</item>
+        <item name="colorControlNormal">@color/testo</item>
+        <item name="android:windowBackground">@color/sfondo</item>
+        <item name="android:statusBarColor">@color/marchio</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:navigationBarColor">@color/superficie</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">@bool/barre_chiare</item>
+    </style>
+
+    <style name="Theme.CompilaRegistrazione.Dialogo" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="colorPrimary">@color/marchio</item>
     </style>
 </resources>

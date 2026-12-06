@@ -1,0 +1,10 @@
+<resources>
+    <color name="superficie">#16182A</color>
+    <color name="sfondo">#0F1020</color>
+    <color name="campo">#23263D</color>
+    <color name="tenue">#2A2A52</color>
+    <color name="testo">#ECEDF7</color>
+    <color name="testo_tenue">#A1A5C0</color>
+    <color name="divisore">#2A2D45</color>
+    <color name="su_tenue">#C7CBFF</color>
+</resources>

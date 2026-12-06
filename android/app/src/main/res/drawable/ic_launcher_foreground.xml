@@ -1,6 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Icona: un modulo bianco (righe da compilare) con il fulmine giallo che lo compila.
+     Tutto dentro il cerchio sicuro di 66dp delle icone adattive. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
+    <!-- ombra del foglio -->
+    <path android:fillColor="#33140A4A"
+        android:pathData="M39,35h30a5,5 0,0 1,5 5v34a5,5 0,0 1,-5 5h-30a5,5 0,0 1,-5 -5v-34a5,5 0,0 1,5 -5z" />
+    <!-- foglio -->
     <path android:fillColor="#FFFFFF"
-        android:pathData="M58,26 L40,58 L52,58 L48,82 L68,50 L56,50 Z" />
+        android:pathData="M38,32h30a5,5 0,0 1,5 5v34a5,5 0,0 1,-5 5h-30a5,5 0,0 1,-5 -5v-34a5,5 0,0 1,5 -5z" />
+    <!-- righe: la prima "compilata" in indaco, le altre da compilare -->
+    <path android:fillColor="#4F46E5"
+        android:pathData="M40,40h20a2,2 0,0 1,0 4h-20a2,2 0,0 1,0 -4z" />
+    <path android:fillColor="#D8DBF5"
+        android:pathData="M40,49h26a2,2 0,0 1,0 4h-26a2,2 0,0 1,0 -4z" />
+    <path android:fillColor="#D8DBF5"
+        android:pathData="M40,58h18a2,2 0,0 1,0 4h-18a2,2 0,0 1,0 -4z" />
+    <!-- bollino del fulmine -->
+    <path android:fillColor="#FFD43B"
+        android:pathData="M71,60m-12,0a12,12 0,1 1,24 0a12,12 0,1 1,-24 0" />
+    <path android:fillColor="#3B2A8C"
+        android:pathData="M72.5,51.5L65.5,61.5h5L68.8,68.5L76.5,58h-5z" />
 </vector>

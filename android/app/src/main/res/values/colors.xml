@@ -1,3 +1,14 @@
 <resources>
-    <color name="ic_launcher_background">#2563EB</color>
+    <color name="ic_launcher_background">#4F46E5</color>
+    <color name="marchio">#4F46E5</color>
+    <color name="marchio_2">#7C3AED</color>
+    <color name="marchio_chiaro">#334F46E5</color>
+    <color name="superficie">#FFFFFF</color>
+    <color name="sfondo">#F3F4FA</color>
+    <color name="campo">#F0F1F8</color>
+    <color name="tenue">#EEF0FF</color>
+    <color name="testo">#161A2B</color>
+    <color name="testo_tenue">#6B7088</color>
+    <color name="divisore">#E7E9F2</color>
+    <color name="su_tenue">#4338CA</color>
 </resources>
