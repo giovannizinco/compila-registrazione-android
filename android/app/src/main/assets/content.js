@@ -2453,29 +2453,40 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.83'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.84'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
-  function generatePassword(len, symbols) {
-    // Set senza caratteri ambigui (0/O, 1/l/I)
-    const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ', lower = 'abcdefghjkmnpqrstuvwxyz', nums = '23456789';
-    const sym = symbols === undefined || symbols === null ? SAFE_SYMBOLS : symbols; // '' = il sito li vieta
-    const alnum = upper + lower + nums;
-    const all = alnum + sym;
-    const chars = [pick(upper), pick(lower), pick(nums)];
-    if (sym) chars.push(pick(sym));
-    while (chars.length < len) chars.push(all[randInt(all.length)]);
-    // shuffle (Fisher–Yates)
-    for (let i = chars.length - 1; i > 0; i--) { const j = randInt(i + 1); [chars[i], chars[j]] = [chars[j], chars[i]]; }
-    // Molti siti rifiutano (senza dirlo) un simbolo in prima o ultima posizione: spostalo dentro.
-    if (sym) {
-      for (const i of [0, chars.length - 1]) {
-        if (!sym.includes(chars[i])) continue;
-        const j = chars.findIndex((c, k) => k > 0 && k < chars.length - 1 && alnum.includes(c));
-        if (j > 0) [chars[i], chars[j]] = [chars[j], chars[i]];
-      }
+  /** Oggetti comuni, senza accenti né apostrofi (alcuni siti li rifiutano), da 4 a 11 lettere. */
+  const OGGETTI = [
+    'Vaso', 'Sedia', 'Tazza', 'Zaino', 'Libro', 'Penna', 'Borsa', 'Chiave', 'Cuscino', 'Tavolo',
+    'Lampada', 'Matita', 'Agenda', 'Candela', 'Divano', 'Coperta', 'Tappeto', 'Scatola', 'Teiera', 'Mestolo',
+    'Valigia', 'Cestino', 'Bussola', 'Pennello', 'Ombrello', 'Orologio', 'Specchio', 'Chitarra', 'Martello',
+    'Cappello', 'Quaderno', 'Lanterna', 'Poltrona', 'Armadio', 'Cassetto', 'Lavagna', 'Forbici', 'Barattolo',
+    'Bottiglia', 'Forchetta', 'Bicchiere', 'Ventaglio', 'Telefono', 'Cucchiaio', 'Temperino', 'Calamita',
+    'Cavatappi', 'Mappamondo', 'Termometro', 'Binocolo', 'Bicicletta', 'Cannocchiale', 'Asciugamano',
+    'Microfono', 'Altalena', 'Aquilone', 'Tamburo', 'Trombetta', 'Ciabatta', 'Guanto', 'Sciarpa', 'Cintura',
+  ];
+
+  /**
+   * Password nello stile "Oggetto + 2-3 cifre + carattere speciale", es. Lampada482! o Ombrello37#.
+   * Rispetta le regole del sito: lunghezza tra minLen e maxLen, e i caratteri speciali che accetta
+   * (symbols = '' se il sito li vieta: allora niente simbolo).
+   */
+  function generatePassword(maxLen = 16, symbols, minLen = 8) {
+    // senza regole del sito: i simboli accettati quasi ovunque (sottoinsieme di SAFE_SYMBOLS)
+    const sym = symbols === undefined || symbols === null ? '!?+' : symbols;
+    const finale = () => (sym ? sym[randInt(sym.length)] : '');
+    const cifre = () => (randInt(2) ? String(10 + randInt(90)) : String(100 + randInt(900)));   // 2 o 3 cifre
+    const lo = Math.max(1, minLen), hi = Math.max(lo, maxLen);
+    for (let i = 0; i < 200; i++) {
+      const pw = `${pick(OGGETTI)}${cifre()}${finale()}`;
+      if (pw.length >= lo && pw.length <= hi) return pw;
     }
-    return chars.join('');
+    // Regole insolite (lunghezza minima molto alta o massima molto bassa): due oggetti, oppure accorciato
+    let pw = `${pick(OGGETTI)}${pick(OGGETTI)}${cifre()}${finale()}`;
+    while (pw.length < lo) pw = `${pick(OGGETTI)}${pw}`;
+    if (pw.length > hi) pw = `${pw.slice(0, Math.max(1, hi - 3 - (sym ? 1 : 0)))}${cifre().slice(0, 2)}${finale()}`.slice(0, hi);
+    return pw;
   }
 
   /**
@@ -2532,7 +2543,7 @@
       host,
       url: location.href.split('?')[0],
       nickname: generateNickname(profile),
-      password: generatePassword(profile.pwdLength || 14),
+      password: generatePassword(Math.max(12, profile.pwdLength || 14)),
       email: profile.email || '',
       date: new Date().toISOString(),
       reused: false
@@ -2637,15 +2648,15 @@
         profile.__creds.date = new Date().toISOString();
       }
       if (!profile.__creds.reused) {
-      let len = invalid ? (profile.pwdLength || 14) : profile.__creds.password.length;
-      if (rules.min && len < rules.min) len = rules.min;
-      if (rules.max && len > rules.max) len = rules.max;
-      if (invalid || rules.symbols !== undefined || len !== profile.__creds.password.length) {
-        profile.__creds.password = generatePassword(Math.max(8, len), rules.symbols);
+      const lungh = profile.__creds.password.length;
+      const fuori = (rules.min && lungh < rules.min) || (rules.max && lungh > rules.max);
+      if (invalid || fuori) {
+        const max = rules.max || Math.max(12, profile.pwdLength || 14, rules.min || 0);
+        profile.__creds.password = generatePassword(max, rules.symbols, Math.max(8, rules.min || 8));
         console.log('[Compila Registrazione] password adattata alle regole del sito', rules);
       }
       const maxPwd = Math.min(...pwdFields.filter((p) => p.d.maxLength).map((p) => p.d.maxLength), Infinity);
-      if (maxPwd < profile.__creds.password.length) profile.__creds.password = generatePassword(Math.max(8, maxPwd), rules.symbols);
+      if (maxPwd < profile.__creds.password.length) profile.__creds.password = generatePassword(maxPwd, rules.symbols, Math.min(8, maxPwd));
       const maxNick = Math.min(...plan.filter((p) => p.def.key === 'username' && p.d.maxLength).map((p) => p.d.maxLength), Infinity);
       if (maxNick < profile.__creds.nickname.length) profile.__creds.nickname = profile.__creds.nickname.slice(0, maxNick);
       plan.forEach((p) => { if (['username', 'password', 'passwordConferma'].includes(p.def.key)) p.value = p.def.value(profile, p.d); });
