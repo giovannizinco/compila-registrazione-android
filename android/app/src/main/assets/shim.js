@@ -118,7 +118,11 @@
       sendMessage: () => Promise.reject(new Error('nessun background: motore locale'))
     },
     // Il profilo è una schermata separata dal browser: non esistono "schede" da comandare
-    tabs: { query: () => Promise.resolve([]), sendMessage: () => Promise.reject(new Error('n/d')) }
+    tabs: {
+      query: () => Promise.resolve([]), sendMessage: () => Promise.reject(new Error('n/d')),
+      // apre il sito in una nuova scheda del browser dell'app
+      create: ({ url }) => { try { bridge.apriSito(String(url)); } catch (_) { location.href = url; } return Promise.resolve({}); }
+    }
   };
 
   // Tabella comuni → provincia: la legge il bridge dagli asset dell'app (una volta sola).

@@ -99,6 +99,23 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnFill).setOnLongClickListener { mostraDiagnostica(); true }
 
         ripristinaSchede(savedInstanceState)
+        apriDaIntent(intent)
+    }
+
+    /** Link aperto dal Profilo (lista "Da registrare"): nuova scheda con quel sito. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        apriDaIntent(intent)
+    }
+
+    private fun apriDaIntent(i: Intent?) {
+        if (i == null) return
+        val url = i.getStringExtra(EXTRA_APRI) ?: return
+        i.removeExtra(EXTRA_APRI)
+        if (!url.startsWith("https://") && !url.startsWith("http://")) return
+        val w = creaScheda()
+        w.loadUrl(url)
+        mostra(schede.indexOf(w))
     }
 
     /* ------------------------------------------------------------------ */
@@ -617,5 +634,9 @@ class MainActivity : AppCompatActivity() {
             ultimoIndietro = ora
             Toast.makeText(this, "Premi di nuovo Indietro per uscire", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    companion object {
+        const val EXTRA_APRI = "it.andrea.compilaregistrazione.APRI"
     }
 }

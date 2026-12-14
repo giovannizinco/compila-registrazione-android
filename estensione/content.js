@@ -2453,7 +2453,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.84'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.85'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   /** Oggetti comuni, senza accenti né apostrofi (alcuni siti li rifiutano), da 4 a 11 lettere. */
@@ -2862,7 +2862,8 @@
 
     // Captcha: non lo tocchiamo mai (va completato a mano), ma lo segnaliamo
     const hasCaptcha = !!document.querySelector('iframe[src*="recaptcha" i], iframe[src*="hcaptcha" i], iframe[src*="turnstile" i], .g-recaptcha, .h-captcha, [class*="captcha" i]');
-    if (hasCaptcha) (window.__crManualFields ||= []).push({ el: null, label: 'captcha' });
+    // solo un captcha da risolvere davvero: il badge reCAPTCHA invisibile non chiede niente
+    if (hasCaptcha && captchaDaRisolvere()) (window.__crManualFields ||= []).push({ el: null, label: 'captcha' });
     // Un campo segnalato prima e poi compilato (es. comune sbloccato dalla scossa) non va più elencato
     const manual = [...new Set((window.__crManualFields || []).filter((m) => {
       const el = m && typeof m === 'object' ? m.el : null;
@@ -2895,11 +2896,15 @@
 
   /** Mostra l'esito aggregato (di tutti i frame) nel frame principale. */
   /** Nome breve e leggibile di un campo, per il riepilogo ("Provincia di residenza"). */
-  function nomeBreve(el) {
+  function nomeBreve(el, togli) {
     if (!el) return '';
     let t = el.getAttribute('aria-label') || labelTextFor(el) || el.getAttribute('placeholder') || '';
+    // l'etichetta "trovata" a volte include il messaggio d'errore sotto il campo: via
+    if (togli) { const i = t.indexOf(togli.trim()); if (i > 0) t = t.slice(0, i); }
     if (!t.trim()) t = String(el.name || el.id || '').split(/[$.:_\[\]]/).filter(Boolean).pop() || '';
     t = t.replace(/\([^)]*\)/g, ' ').replace(/[*:]+/g, ' ').replace(/\s+/g, ' ').trim();
+    // alcune pagine ripetono l'etichetta (label + aria + testo nascosto): "Cellulare Cellulare" → "Cellulare"
+    t = t.replace(/^(.{3,40}?)(?:\s+\1)+$/i, '$1').replace(/\b(\S+)(\s+\1\b)+/gi, '$1');
     if (t.length > 30) t = t.slice(0, 29).trim() + '…';
     return t ? t[0].toUpperCase() + t.slice(1) : '';
   }
@@ -2909,13 +2914,16 @@
     const t = norm(m || '');
     if (!t) return '';
     if (/captcha/.test(t)) return 'Captcha da risolvere';
-    if (/gia un conto|gia registrat/.test(t)) return 'Dati già registrati su questo sito';
+    if (/gia un conto|gia registrat/.test(t)) {
+      const q = (m.match(/«[^»]*»/) || [''])[0];
+      return 'Dati già registrati su questo sito' + (q ? ` ${q}` : '');
+    }
     if (/otp|codice di verifica/.test(t)) return 'Codice di verifica (OTP) da inserire';
     if (/sms|telefono/.test(t)) return 'Verifica del telefono via SMS';
     if (/bonus/.test(t)) return 'Bonus di benvenuto da scegliere';
     if (/fermato da te/.test(t)) return 'Fermato da te';
     if (/non e andato avanti/.test(t)) return 'Il sito non è andato avanti';
-    if (/segnala errori/.test(t)) return 'Il sito segnala errori';
+    if (/segnala errori/.test(t)) return '';   // gli errori sono elencati uno per uno, con il testo del sito
     if (/ultimo passo/.test(t)) return '';   // non è un problema: è la fine
     if (/a mano|da completare|campi/.test(t)) return '';   // già elencati campo per campo
     return m.length > 50 ? m.slice(0, 49) + '…' : m;
@@ -2937,18 +2945,25 @@
     const chiave = (x) => norm(x).replace(/\b(di|del|della|dello|dei|il|la|lo|le|i|gli)\b/g, ' ').replace(/\s+/g, ' ').trim();
     const aggiungi = (x) => { const v = umano(x); if (v && !daFare.some((d) => chiave(d) === chiave(v))) daFare.push(v); };
     try {
-      const vuoti = [...new Set([...campiObbligatoriVuoti(), ...campiConErrore()])].filter((el) => !tendinaHaValore(el));
+      // Prima gli errori che il sito scrive, con le sue parole: «Email già registrata» (Email)
+      const err = rilevaErrori();
+      err.campi.forEach((c) => aggiungi(`${c.campo || 'Campo'} ${citazione(c.testo)}`));
+      err.avvisi.slice(0, 2).forEach((t) => aggiungi(`il sito dice ${citazione(t)}`));
+      const conErrore = new Set(err.campi.map((c) => c.el));
+      const vuoti = campiObbligatoriVuoti().filter((el) => !tendinaHaValore(el) && !conErrore.has(el));
       vuoti.forEach((el) => aggiungi(nomeBreve(el) || 'un campo obbligatorio'));
       REPORT.note.push(vuoti.length ? `scheda incompleta: ${vuoti.length} campi obbligatori vuoti` : 'scheda completata: nessun campo obbligatorio vuoto');
     } catch (e) { segnala('controllo scheda', e); }
-    (res.manuali || []).forEach((m) => aggiungi(/^captcha$/i.test(m) ? 'Captcha' : m));
+    (res.manuali || []).forEach((m) => { if (/^captcha$/i.test(m)) { if (captchaDaRisolvere()) aggiungi('Captcha'); } else aggiungi(m); });
     REPORT.nonRiusciti.forEach((m) => aggiungi(String(m).replace(/\s*\(.*\)\s*$/, '')));
 
     let blocco = motivoBreve(res.motivo);
     try {
-      const testo = norm(((document.body && document.body.innerText) || '').slice(0, 6000));
-      if (!blocco && /\b(gia associato a un conto|conto gioco risulta gia|codice fiscale gia (registrato|presente|in uso)|utente gia registrato|account gia (esistente|registrato))\b/.test(testo)) {
-        blocco = 'Dati già registrati su questo sito';
+      // "già registrato" solo se lo dice un messaggio d'errore del sito (non un testo qualunque della pagina)
+      if (!blocco) {
+        const b = bloccoAvanzamento();
+        if (/gia un conto/.test(norm(b))) blocco = motivoBreve(b);
+        else if (/captcha/.test(norm(b))) blocco = 'Captcha da risolvere';
       }
     } catch (_) {}
     if (blocco === 'Captcha da risolvere') { const i = daFare.findIndex((d) => /^captcha$/i.test(d)); if (i >= 0) daFare.splice(i, 1); }
@@ -2956,12 +2971,13 @@
 
     // Riga 1
     let riga1;
-    const elenco = daFare.slice(0, 4).join(', ') + (daFare.length > 4 ? ` +${daFare.length - 4}` : '');
+    const elenco = daFare.slice(0, 3).join(' · ') + (daFare.length > 3 ? ` · +${daFare.length - 3}` : '');
     if (blocco && /già registrati/.test(blocco)) riga1 = `⛔ ${blocco}`;
     else if (blocco && daFare.length) riga1 = `⚠ ${blocco} · da fare: ${elenco}`;
     else if (blocco) riga1 = `⚠ ${blocco}`;
     else if (daFare.length) riga1 = `⚠ Da fare a mano: ${elenco}`;
-    else if (total) riga1 = '✅ Tutto compilato' + (res.wizard && /ultimo passo/.test(norm(res.motivo || '')) ? ': controlla e invia tu' : '');
+    else if (res.wizard && /ultimo passo/.test(norm(res.motivo || ''))) riga1 = '✅ Pronto: controlla e premi tu il pulsante finale';
+    else if (total) riga1 = '✅ Tutto compilato';
     else riga1 = 'Nessun campo da compilare in questa pagina';
 
     // Riga 2: numeri e versione
@@ -3323,22 +3339,113 @@
 
   /** I campi obbligatori ancora vuoti o segnalati in errore nella scheda aperta. */
   /** Messaggio d'errore effettivamente mostrato per un campo (stringa vuota se non c'è). */
+  /* ------------------------------------------------------------------ */
+  /*  Rilevazione degli errori del sito                                  */
+  /* ------------------------------------------------------------------ */
+  /* Regole (imparate dagli sbagli):
+     - un errore è un TESTO visibile (non un'icona: "error-warning-line" di Sportium è un'icona);
+     - vicino a un campo conta se ha l'aspetto di un errore: classe d'errore, role=alert,
+       aria-describedby del campo, oppure testo rosso;
+     - in pagina contano gli avvisi veri (alert, toast, popup), non il testo qualunque: niente
+       ricerche di parole su tutta la pagina, che fermavano il motore su banner e testi fissi. */
+  const RX_CLASSE_ERRORE = /(^|[\s_-])(error|errors|errore|errori|invalid|is-invalid|has-error|danger|invalid-feedback|field-error|form-error|error-message|errormessage|error-msg|msg-error|mat-error|mat-mdc-form-field-error|validation-message|text-danger|alert-danger|alert-error|toast-error|notification-error|is-danger)([\s_-]|$)/i;
+  const RX_NON_MESSAGGIO = /(^|[\s_-])(icon|ico|svg|line|ri|fa|material-icons|mdi)([\s_-]|$)|^ri-|^fa-|^mdi-/i;
+  const RX_PAROLE_ERRORE = /\b(errore|errato|errata|non valid[oa]|non e valid[oa]|non corretto|non corrisponde|non consentit|obbligatori|richiest[oa]|inserisci|inserire|compila|seleziona|gia (registrat|in uso|present|associat|utilizzat|esistent)|impossibile|non e possibile|riprova|scadut|troppo (corto|lungo|breve)|almeno \d+|minimo \d+|massimo \d+|formato|invalid|required|already|wrong|failed|must|cannot)\b/;
+  const SEL_CAMPO = '.form-group, .form-field, .form-item, .form-row, .field, .input-wrapper, .input-group, mat-form-field, .mat-form-field, .mat-mdc-form-field, .fh-text-input, .dynamic-form-control, [class*="form-control-wrapper" i]';
+
+  function nostroElemento(n) { return !!(n.closest && n.closest('#cr-autofill-toast, #cr-autofill-panel, #cr-autofill-btn')); }
+
+  function testoRosso(n) {
+    try {
+      const m = getComputedStyle(n).color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+      if (!m) return false;
+      const [r, g, b] = m.slice(1).map(Number);
+      return r >= 170 && g <= 100 && b <= 100;
+    } catch (_) { return false; }
+  }
+
+  /** Testo che sembra un messaggio (non un asterisco, non una parola sola di etichetta). */
+  function sembraMessaggio(t) {
+    t = (t || '').replace(/\s+/g, ' ').trim();
+    return t.length >= 4 && t.length <= 220 && /[a-zà-ú]{3,}/i.test(t);
+  }
+
+  /** Il messaggio d'errore che il sito mostra per questo campo ('' se non c'è). */
   function testoErrore(el) {
     try {
-      const ids = (el.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
+      const doc = el.ownerDocument;
+      // 1) collegato al campo dal sito stesso
+      const ids = ((el.getAttribute('aria-errormessage') || '') + ' ' + (el.getAttribute('aria-describedby') || '')).split(/\s+/).filter(Boolean);
       for (const id of ids) {
-        const n = el.ownerDocument.getElementById(id);
-        if (n && isVisible(n) && (n.textContent || '').trim()) return (n.textContent || '').trim();
+        const n = doc.getElementById(id);
+        if (!n || !isVisible(n) || nostroElemento(n)) continue;
+        const t = (n.textContent || '').trim();
+        const cls = String(n.className || '');
+        if (sembraMessaggio(t) && (RX_CLASSE_ERRORE.test(cls) || n.getAttribute('role') === 'alert' || testoRosso(n)
+          || (el.getAttribute('aria-invalid') === 'true' && RX_PAROLE_ERRORE.test(norm(t))))) return t;
       }
-      const box = el.closest('.form-group, .fh-text-input, .field, .input-wrapper') || el.parentElement;
-      const err = box && box.querySelector('[class*="error" i], [class*="invalid" i], .help-block, [role="alert"]');
-      return err && isVisible(err) ? (err.textContent || '').trim() : '';
+      // 2) dentro il riquadro del campo (che contenga solo questo campo)
+      let box = null;
+      for (let n = el.parentElement, i = 0; n && i < 5; n = n.parentElement, i++) {
+        const campi = n.querySelectorAll('input:not([type="hidden"]), select, textarea');
+        if (campi.length > 2) break;
+        box = n;
+        if (n.matches && n.matches(SEL_CAMPO)) break;
+      }
+      if (!box) return '';
+      const etichetta = norm(labelTextFor(el) || '');
+      for (const n of box.querySelectorAll('*')) {
+        if (n === el || n.contains(el) || n.querySelector('input, select, textarea') || nostroElemento(n)) continue;
+        if (!isVisible(n)) continue;
+        const cls = String(n.className && n.className.baseVal !== undefined ? n.className.baseVal : n.className || '');
+        if (['I', 'SVG', 'PATH', 'USE', 'IMG'].includes(n.tagName.toUpperCase()) || RX_NON_MESSAGGIO.test(cls)) continue;
+        // solo il testo "proprio" dell'elemento più interno
+        if (Array.from(n.children).some((c) => (c.textContent || '').trim() && isVisible(c) && !['B', 'STRONG', 'EM', 'SPAN', 'A'].includes(c.tagName))) continue;
+        const t = (n.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!sembraMessaggio(t) || norm(t) === etichetta) continue;
+        const marcato = RX_CLASSE_ERRORE.test(cls) || n.getAttribute('role') === 'alert' || n.closest('[role="alert"], mat-error, .mat-error, .invalid-feedback, .error, .errors');
+        const rosso = n.tagName !== 'LABEL' && testoRosso(n) && RX_PAROLE_ERRORE.test(norm(t));
+        if (marcato || rosso) return t;
+      }
+      return '';
     } catch (_) { return ''; }
   }
 
+  /** Avvisi d'errore della pagina (banner, toast, popup), non legati a un campo. */
+  function avvisiPagina() {
+    const sel = '[role="alert"], [role="alertdialog"], [aria-live="assertive"], .alert-danger, .alert-error, .alert.error, .toast-error, .notification-error, .notification.is-danger, .swal2-popup, .Toastify__toast--error, .mat-mdc-snack-bar-container, .mat-snack-bar-container, .snackbar, .error-message, .errorMessage, .msg-error, .message-error, .error-box, .errorbox, .validation-summary-errors, .alert-warning';
+    const out = [];
+    for (const n of document.querySelectorAll(sel)) {
+      if (!isVisible(n) || nostroElemento(n) || n.closest(SEL_CAMPO)) continue;
+      const t = (n.innerText || n.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!sembraMessaggio(t)) continue;
+      const cls = String(n.className || '');
+      const marcato = /danger|error|errore|invalid/i.test(cls);
+      if (!marcato && !RX_PAROLE_ERRORE.test(norm(t))) continue;   // un avviso qualunque ("Benvenuto!") non è un errore
+      if (!out.includes(t)) out.push(t.length > 160 ? t.slice(0, 157) + '…' : t);
+    }
+    return out;
+  }
+
+  /** Tutti gli errori visibili: [{ campo, testo, el }] per i campi, più gli avvisi della pagina. */
+  function rilevaErrori() {
+    const campi = [];
+    for (const el of document.querySelectorAll('input, select, textarea')) {
+      if (!isVisible(contenitoreTendina(el) || el) || el.disabled || ['hidden', 'submit', 'button', 'file'].includes(el.type)) continue;
+      const t = testoErrore(el);
+      const campo = nomeBreve(el, t);
+      if (t && !campi.some((c) => c.testo === t && c.campo === campo)) campi.push({ el, campo, testo: t });
+    }
+    const avvisi = avvisiPagina().filter((t) => !campi.some((c) => c.testo === t));
+    return { campi, avvisi, tutti: campi.length + avvisi.length };
+  }
+
+  /** "«Email già registrata»" — il testo del sito tra virgolette, corto. */
+  const citazione = (t) => `«${(t || '').replace(/\s+/g, ' ').trim().slice(0, 70)}${(t || '').length > 70 ? '…' : ''}»`;
+
   function campiObbligatoriVuoti() {
     return Array.from(document.querySelectorAll('input[required], select[required], textarea[required], [aria-required="true"], [aria-invalid="true"]'))
-      .filter((el) => isVisible(el) && !el.disabled && !['hidden', 'checkbox', 'radio', 'file', 'submit', 'button'].includes(el.type))
+      .filter((el) => isVisible(contenitoreTendina(el) || el) && !el.disabled && !['hidden', 'checkbox', 'radio', 'file', 'submit', 'button'].includes(el.type))
       // aria-invalid conta solo se c'è davvero un messaggio d'errore visibile: molti componenti
       // (Tombola) lo lasciano a "true" anche quando il campo è a posto
       .filter((el) => (contenitoreTendina(el) ? !tendinaHaValore(el)
@@ -3346,39 +3453,62 @@
         || (el.getAttribute('aria-invalid') === 'true' && testoErrore(el)));
   }
 
-  /**
-   * Campi che il sito stesso segnala come sbagliati o mancanti ("Inserisci il comune di nascita"),
-   * anche se non hanno l'attributo required: finiscono nel riepilogo fra le cose da fare.
-   */
+  /** I campi che il sito segnala come sbagliati o mancanti (vuoti o no). */
   function campiConErrore() {
-    return Array.from(document.querySelectorAll('input, select, textarea'))
-      .filter((el) => isVisible(el) && !el.disabled && !['hidden', 'checkbox', 'radio', 'file', 'submit', 'button'].includes(el.type))
-      .filter((el) => {
-        const vuoto = contenitoreTendina(el) ? !tendinaHaValore(el) : el.tagName === 'SELECT' ? selectVuoto(el) : !String(el.value || '').trim();
-        return vuoto && testoErrore(el);
-      });
+    return rilevaErrori().campi.map((c) => c.el);
   }
 
-  /** Motivo per cui NON si può proseguire da soli, oppure stringa vuota. */
+  /** C'è un captcha DA RISOLVERE? (quello invisibile di Google, col logo in basso, non conta) */
+  function captchaDaRisolvere() {
+    for (const f of document.querySelectorAll('iframe[src*="recaptcha" i], iframe[src*="hcaptcha" i], iframe[src*="turnstile" i], iframe[title*="captcha" i]')) {
+      if (!isVisible(f)) continue;
+      const r = f.getBoundingClientRect();
+      const src = f.getAttribute('src') || '';
+      if (/size=invisible|recaptcha\/api2\/bframe/i.test(src) && !(r.width > 200 && r.height > 200)) continue;
+      if (r.width < 60 || r.height < 40) continue;   // badge
+      if (f.closest('.grecaptcha-badge')) continue;
+      // già risolto?
+      const box = f.closest('.g-recaptcha, .h-captcha, .cf-turnstile, form') || document;
+      const risposta = box.querySelector('textarea[name="g-recaptcha-response"], textarea[name="h-captcha-response"], input[name="cf-turnstile-response"]');
+      if (risposta && risposta.value) continue;
+      return true;
+    }
+    return false;
+  }
+
   function bloccoAvanzamento() {
-    const txt = norm(((document.body && document.body.innerText) || '').slice(0, 8000));
-    if (document.querySelector('iframe[src*="recaptcha" i], iframe[src*="hcaptcha" i], iframe[src*="turnstile" i], .g-recaptcha, .h-captcha'))
-      return "c'è un captcha da risolvere";
+    if (captchaDaRisolvere()) return "c'è un captcha da risolvere";
+    const err = rilevaErrori();
+    const testi = [...err.campi.map((c) => c.testo), ...err.avvisi];
     // Il sito dice che quell'identità ha già un conto: inutile insistere
-    if (/\b(codice fiscale (e |gia )?(gia )?(associato|registrato|presente|in uso)|gia associato a un conto|conto gioco risulta gia|utente gia registrato|account gia (esistente|registrato)|email gia (registrata|associata|in uso))\b/.test(txt)
-      || /\b(indirizzo )?email[^.]{0,30}\bgia\b[^.]{0,20}\b(in uso|registrat|associat|utilizzat)/.test(txt)
-      || /\bnome utente[^.]{0,30}\bgia\b[^.]{0,20}\b(in uso|registrat|utilizzat)/.test(txt))
-      return 'il sito dice che questi dati hanno già un conto';
-    if (RX_OTP.test(txt)) return 'serve il codice di verifica (OTP)';
+    const gia = testi.find((t) => /\b(gia (associat|registrat|present|in uso|utilizzat|esistent)|risulta gia|already (registered|exists|in use))\b/.test(norm(t)));
+    if (gia) return `il sito dice che questi dati hanno già un conto: ${citazione(gia)}`;
+    if (err.campi.length) {
+      const c = err.campi[0];
+      return `il sito segnala errori: ${c.campo ? c.campo + ' ' : ''}${citazione(c.testo)}${err.campi.length > 1 ? ` e altri ${err.campi.length - 1}` : ''}`;
+    }
+    if (err.avvisi.length) return `il sito segnala errori: ${citazione(err.avvisi[0])}`;
+    // Codice OTP / SMS: c'è davvero un campo per il codice o il pulsante per farselo mandare
+    const otp = Array.from(document.querySelectorAll('input')).find((el) => isVisible(el) && !el.value
+      && (el.autocomplete === 'one-time-code' || /\b(otp|pin|codice (sms|di verifica|ricevuto)|verification code|sms code)\b/.test(norm(`${el.name} ${el.id} ${el.placeholder} ${labelTextFor(el)}`))));
+    if (otp) return 'serve il codice di verifica (OTP)';
     const verifica = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"]'))
       .filter((el) => isVisible(el) && !el.disabled)
-      .find((el) => /\b(verifica|invia (il )?codice|richiedi (il )?codice|conferma (il )?numero|verify)\b/.test(norm(el.innerText || el.value || '')));
+      .find((el) => /^(invia (il )?codice|richiedi (il )?codice|verifica (il )?numero|conferma (il )?numero|invia sms)\b/.test(norm(el.innerText || el.value || '')));
     if (verifica) return 'serve la verifica del numero di telefono (il sito manda un SMS)';
-    if (RX_BONUS.test(txt)) return "c'è da scegliere il bonus di benvenuto";
-    if (window.__crManualFields && window.__crManualFields.length) return 'alcune voci vanno scelte a mano';
+    // Bonus: solo se c'è davvero una scelta del bonus ancora da fare
+    const bonus = Array.from(document.querySelectorAll('input[type="radio"], select')).find((el) => {
+      if (!isVisible(el)) return false;
+      const box = el.closest('fieldset, [role="radiogroup"], .form-group, .field') || el.parentElement;
+      if (!RX_BONUS.test(norm((box && box.textContent) || '').slice(0, 400)) && !/\bbonus\b/.test(norm(labelTextFor(el)))) return false;
+      if (el.type === 'radio') return !document.querySelector(`input[type="radio"][name="${CSS.escape(el.name || '')}"]:checked`);
+      return selectVuoto(el);
+    });
+    if (bonus) return "c'è da scegliere il bonus di benvenuto";
+    if (window.__crManualFields && window.__crManualFields.filter((m) => m.el && m.el.isConnected).length) return 'alcune voci vanno scelte a mano';
     const vuoti = campiObbligatoriVuoti();
     if (vuoti.length) {
-      const nomi = vuoti.slice(0, 3).map((el) => (labelTextFor(el) || el.name || el.id || '?').slice(0, 24));
+      const nomi = vuoti.slice(0, 3).map((el) => nomeBreve(el) || '?');
       return `${vuoti.length} campi da completare (${nomi.join(', ')})`;
     }
     return '';
@@ -3469,15 +3599,14 @@
       filled += res.filled || 0;
       if (!campiObbligatoriVuoti().length) schedeOk++;
       if (i === maxPassi) { motivo = 'raggiunto il limite di step'; break; }
+      // Prima di premere "Avanti": captcha, errori del sito, codice SMS, bonus, campi vuoti
       motivo = bloccoAvanzamento();
       if (motivo) break;
-      // Il sito mostra errori sui campi: premere "Avanti" non serve, bisogna sistemarli
-      { const errati = campiConErrore(); if (errati.length) { motivo = `il sito segnala errori: ${errati.slice(0, 3).map(nomeBreve).filter(Boolean).join(', ') || 'controlla la pagina'}`; break; } }
       // Alcuni siti (Planetwin365, Goldbet) validano il codice fiscale lato server e
       // sbloccano "Avanti" solo dopo la risposta: conviene riprovare qualche volta.
       let btn = trovaAvanti();
       for (let k = 0; !btn && k < 4; k++) { await sleep(1500); btn = trovaAvanti(); }
-      if (!btn) { motivo = "non c'è un \"Avanti\" da premere: siamo all'ultimo passo"; break; }
+      if (!btn) { motivo = 'ultimo passo: pronto, controlla e premi tu il pulsante finale'; break; }
       if (!(await contoAllaRovescia('Avanti tra'))) { motivo = 'fermato da te'; break; }
       // ricontrolla: nei 3 secondi la pagina può essere cambiata
       if (!isVisible(btn) || btn.disabled) { btn = trovaAvanti(); if (!btn) { motivo = '"Avanti" non più disponibile'; break; } }
@@ -3490,21 +3619,31 @@
       console.log('[Compila Registrazione] avanti →', norm(btn.innerText || btn.value || ''));
       realClick(btn);
       passi++;
-      let cambiato = false;
       // "Cambiato" = i campi di prima non ci sono più (o quasi): un menu che si apre o un messaggio
       // d'errore non è uno step nuovo, e non deve far ricompilare tutto da capo
       const ancoraQui = () => campiPrima.filter(visibileDavvero).length;
-      for (let k = 0; k < 12; k++) {
-        await sleep(500);
-        const restano = ancoraQui();
-        if (firmaStep() !== prima && (!campiPrima.length || restano <= campiPrima.length * 0.3)) { cambiato = true; break; }
-        if (campiConErrore().length) break;   // il sito ha rifiutato lo step
+      const attendiCambio = async (mezziSecondi) => {
+        for (let k = 0; k < mezziSecondi; k++) {
+          await sleep(500);
+          if (firmaStep() !== prima && (!campiPrima.length || ancoraQui() <= campiPrima.length * 0.3)) return 'cambiato';
+          if (rilevaErrori().tutti) return 'errori';   // il sito ha rifiutato lo step
+        }
+        return 'fermo';
+      };
+      let esito = await attendiCambio(14);
+      // Il sito non ha reagito e non dice niente: siti lenti o che vogliono due pressioni
+      // (postback ASP.NET, pulsanti che si attivano dopo un controllo). Una seconda prova, poi basta.
+      if (esito === 'fermo') {
+        const ancora = trovaAvanti();
+        if (ancora && !window.__crStop) {
+          console.log('[Compila Registrazione] nessun cambio: seconda pressione di Avanti');
+          realClick(ancora);
+          esito = await attendiCambio(14);
+        }
       }
-      if (!cambiato) {
-        const errati = campiConErrore();
-        motivo = errati.length
-          ? `il sito non è andato avanti: ${errati.slice(0, 3).map(nomeBreve).filter(Boolean).join(', ') || 'controlla gli errori'}`
-          : 'il sito non è andato avanti dopo "Avanti": controlla la pagina';
+      if (esito !== 'cambiato') {
+        const blocco = bloccoAvanzamento();   // perché non è andato avanti? (errori, captcha, OTP…)
+        motivo = blocco || 'il sito non è andato avanti dopo "Avanti": controlla la pagina';
         break;
       }
       etichettaPulsante('Compilo…');

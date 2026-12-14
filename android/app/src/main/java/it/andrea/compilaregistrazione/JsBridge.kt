@@ -99,6 +99,17 @@ class JsBridge(private val ctx: Context) {
         main.post { Toast.makeText(ctx, "⚠ $msg", Toast.LENGTH_LONG).show() }
     }
 
+    /** Apre un sito in una nuova scheda del browser dell'app (dalla lista "Da registrare"). */
+    @JavascriptInterface
+    fun apriSito(url: String) {
+        if (!url.startsWith("https://") && !url.startsWith("http://")) return
+        val i = android.content.Intent(ctx, MainActivity::class.java)
+            .putExtra(MainActivity.EXTRA_APRI, url)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        if (ctx !is android.app.Activity) i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        main.post { ctx.startActivity(i) }
+    }
+
     /** Solo registro, senza avviso a schermo. */
     @JavascriptInterface
     fun log(msg: String) = Diagnostica.aggiungi(ctx, msg)
