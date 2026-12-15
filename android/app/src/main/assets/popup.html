@@ -1,7 +1,8 @@
 <!DOCTYPE html>
-<html lang="it">
+<html lang="it" class="mobile">
 <head>
   <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Compila Registrazione</title>
   <style>
     :root {
@@ -130,6 +131,10 @@
     html.mobile fieldset { padding: 10px !important; }
     html.mobile .entry { grid-template-columns: 1fr auto !important; }
     html.mobile .entry code { font-size: 13px !important; overflow-wrap: anywhere; }
+    /* sul telefono la cronologia scorre con la pagina (niente riquadro da 220 px) e i pulsanti sono da dito */
+    html.mobile .history { max-height: none !important; overflow: visible !important; }
+    html.mobile .entry .btns button { min-height: 36px; min-width: 44px !important; font-size: 16px !important; }
+    html.mobile .entry code { font-size: 15px !important; padding: 3px 6px !important; }
     html.mobile .entry .btns button { min-width: 40px; }
     html.mobile #pasteArea { height: 40vh !important; font-size: 14px !important; }
 

@@ -2,4 +2,6 @@
 <!-- Copie dei file scelti per i "carica documento": l'app le passa ai siti da qui -->
 <paths>
     <cache-path name="caricamenti" path="caricamenti/" />
+    <!-- CSV e backup JSON esportati dal Profilo, passati a "Condividi" -->
+    <cache-path name="esportazioni" path="esportazioni/" />
 </paths>

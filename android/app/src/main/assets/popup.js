@@ -121,9 +121,29 @@ function fmtDate(iso) {
   return isNaN(d) ? '' : d.toLocaleString('it-IT', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' });
 }
 
+/** Nell'app Android c'è il bridge nativo: appunti e salvataggio file passano da lì. */
+const NATIVO = (typeof CRBridge !== 'undefined' && CRBridge) ? CRBridge : null;
+
+/** Salva un file: nel browser lo scarica, nell'app apre "Condividi" (Download, Drive, WhatsApp…). */
+function salvaFile(nome, mime, testo) {
+  if (NATIVO && NATIVO.fileInizio) {
+    NATIVO.fileInizio();
+    for (let i = 0; i < testo.length; i += 256 * 1024) NATIVO.filePezzo(testo.slice(i, i + 256 * 1024));
+    if (!NATIVO.fileCondividi(nome, mime)) throw new Error('salvataggio non riuscito');
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([testo], { type: mime }));
+  a.download = nome;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+
 async function copyText(text, btn) {
   try {
-    await navigator.clipboard.writeText(text);
+    if (NATIVO && NATIVO.copia) { if (!NATIVO.copia(String(text))) throw new Error('copia'); }
+    else await navigator.clipboard.writeText(text);
     const old = btn.textContent; btn.textContent = '✔';
     setTimeout(() => { btn.textContent = old; }, 900);
   } catch { showStatus('Copia non riuscita', 'err'); }
@@ -151,13 +171,15 @@ function renderHistory(list) {
       const code = document.createElement('code');
       code.textContent = secret ? '••••••••••' : value;
       code.dataset.value = value;
+      const mostraNascondi = () => { code.textContent = code.textContent.startsWith('•') ? value : '••••••••••'; };
+      if (secret) { code.style.cursor = 'pointer'; code.title = 'Tocca per vedere'; code.addEventListener('click', mostraNascondi); }
       l.append(`${label}: `, code);
       const btns = document.createElement('div');
       btns.className = 'btns';
       if (secret) {
         const eye = document.createElement('button'); eye.type = 'button'; eye.textContent = '👁';
         eye.title = 'Mostra / nascondi';
-        eye.onclick = () => { code.textContent = code.textContent.startsWith('•') ? value : '••••••••••'; };
+        eye.onclick = mostraNascondi;
         btns.appendChild(eye);
       }
       const cp = document.createElement('button'); cp.type = 'button'; cp.textContent = '📋';
@@ -234,12 +256,10 @@ async function exportCsv() {
   const esc = (s) => `"${String(s ?? '').replace(/"/g, '""')}"`;
   const rows = [['data', 'sito', 'url', 'nickname', 'password', 'email'].join(';')]
     .concat(list.map((e) => [fmtDate(e.date), e.host, e.url, e.nickname, e.password, e.email].map(esc).join(';')));
-  const blob = new Blob(['﻿' + rows.join('\r\n')], { type: 'text/csv;charset=utf-8' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `registrazioni-${new Date().toISOString().slice(0, 10)}.csv`;
-  a.click();
-  URL.revokeObjectURL(a.href);
+  try {
+    salvaFile(`registrazioni-${new Date().toISOString().slice(0, 10)}.csv`, 'text/csv', '\ufeff' + rows.join('\r\n'));
+    showStatus(`CSV pronto: ${list.length} registrazioni ✔`);
+  } catch (e) { showStatus('Esportazione non riuscita: ' + (e.message || e), 'err'); }
 }
 
 async function clearHistory() {
@@ -436,13 +456,11 @@ $('import').addEventListener('click', importFromPage);
 
 async function exportAll() {
   const all = await chrome.storage.local.get([STORAGE_KEY, DOCS_KEY, HISTORY_KEY]);
-  const blob = new Blob([JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), ...all }, null, 2)], { type: 'application/json' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `compila-registrazione-backup-${new Date().toISOString().slice(0, 10)}.json`;
-  a.click();
-  URL.revokeObjectURL(a.href);
-  showStatus('Backup esportato ✔');
+  try {
+    salvaFile(`compila-registrazione-backup-${new Date().toISOString().slice(0, 10)}.json`, 'application/json',
+      JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), ...all }, null, 2));
+    showStatus('Backup esportato ✔');
+  } catch (e) { showStatus('Esportazione non riuscita: ' + (e.message || e), 'err'); }
 }
 
 async function importAll(file) {

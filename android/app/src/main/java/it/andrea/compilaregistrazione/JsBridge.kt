@@ -99,6 +99,49 @@ class JsBridge(private val ctx: Context) {
         main.post { Toast.makeText(ctx, "⚠ $msg", Toast.LENGTH_LONG).show() }
     }
 
+    /* ---------------- Esportazione CSV / JSON ----------------
+     * Una WebView non sa scaricare i file creati al volo (blob:), quindi il testo arriva qui
+     * a pezzi, si scrive nella cache e si apre "Condividi": Download, Drive, WhatsApp, email… */
+    private val fileBuffer = StringBuilder()
+
+    @JavascriptInterface
+    fun fileInizio() { fileBuffer.setLength(0) }
+
+    @JavascriptInterface
+    fun filePezzo(pezzo: String) { fileBuffer.append(pezzo) }
+
+    @JavascriptInterface
+    fun fileCondividi(nome: String, mime: String): Boolean = try {
+        val dir = java.io.File(ctx.cacheDir, "esportazioni").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() }   // niente copie vecchie con le password in giro
+        val pulito = nome.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "esportazione.txt" }
+        val f = java.io.File(dir, pulito)
+        f.writeText(fileBuffer.toString(), Charsets.UTF_8)
+        fileBuffer.setLength(0)
+        val uri = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".caricamenti", f)
+        val invio = android.content.Intent(android.content.Intent.ACTION_SEND)
+            .setType(mime)
+            .putExtra(android.content.Intent.EXTRA_STREAM, uri)
+            .putExtra(android.content.Intent.EXTRA_SUBJECT, pulito)
+            .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        invio.clipData = android.content.ClipData.newRawUri(pulito, uri)
+        val scelta = android.content.Intent.createChooser(invio, "Salva o invia $pulito")
+        if (ctx !is android.app.Activity) scelta.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        main.post { ctx.startActivity(scelta) }
+        true
+    } catch (e: Exception) {
+        Diagnostica.aggiungi(ctx, "esportazione non riuscita: ${e.message}")
+        false
+    }
+
+    /** Copia negli appunti di Android (nella WebView del Profilo la copia "web" può essere bloccata). */
+    @JavascriptInterface
+    fun copia(testo: String): Boolean = try {
+        val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        main.post { cm.setPrimaryClip(android.content.ClipData.newPlainText("Compila Registrazione", testo)) }
+        true
+    } catch (e: Exception) { false }
+
     /** Apre un sito in una nuova scheda del browser dell'app (dalla lista "Da registrare"). */
     @JavascriptInterface
     fun apriSito(url: String) {
