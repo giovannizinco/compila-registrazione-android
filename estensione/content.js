@@ -556,6 +556,19 @@
   }
   const RX_RESIDENZA = /\b(residenza|residente|domicilio|indirizzo|address|recapito|abitazione|spedizione|shipping|billing|fatturazione)\b/;
 
+  /** Tipo di ente che ha rilasciato il documento: scelto nel profilo, o dedotto. */
+  function enteDiRilascio(p) {
+    if (p.enteRilascio) return p.enteRilascio;
+    const r = norm(p.rilasciatoDa || ''), t = norm(p.tipoDocumento || '');
+    if (/motorizz|mit|uco|mctc|dtt/.test(r)) return 'Motorizzazione';
+    if (/questura/.test(r)) return 'Questura';
+    if (/prefettura/.test(r)) return 'Prefettura';
+    if (/consolat|ambasciat/.test(r)) return 'Consolato';
+    if (/patente/.test(t)) return 'Motorizzazione';
+    if (/passaporto/.test(t)) return 'Questura';
+    return 'Comune';
+  }
+
   const FIELD_DEFS = [
     {
       key: 'nome',
@@ -731,6 +744,21 @@
       exclude: /\b(telefono|phone|cell|carta di credito|credit ?card|credit|cvv|iban|conto)\b/,
       value: (p) => p.numeroDocumento
     },
+    // "Ente di rilascio" come TIPO di ente (Comune / Motorizzazione / Questura…), distinto dal luogo.
+    {
+      key: 'enteRilascio',
+      match: /\b(ente|ente di rilascio|ente rilascio|ente emittente|ente emettitore|tipo ente|autorita di rilascio|autorita emittente|issuing ?authority|issuing ?body|enterilascio|issuer type)\b/,
+      // niente "comune" qui: il testo del campo comprende le voci della tendina (Comune, Prefettura…)
+      exclude: /\b(data|date|nazion|nation|country)\b/,
+      value: (p, d) => {
+        const el = d && d.el;
+        const tendina = el && (el.tagName === 'SELECT' || /combobox|listbox/.test(el.getAttribute('role') || '') ||
+          el.closest?.('mat-select, [role="combobox"], [role="listbox"], .MuiSelect-root, .v-select, .ng-select, .select2-container'));
+        // con un campo "luogo/comune di rilascio" a parte, qui va il tipo di ente anche se è testo libero
+        const luogoAParte = /(luogo|comune|citta) di rilascio|luogo rilascio/.test(norm((document.body && document.body.innerText || '').slice(0, 20000)));
+        return (tendina || luogoAParte) ? enteDiRilascio(p) : (p.rilasciatoDa || enteDiRilascio(p));
+      }
+    },
     {
       key: 'rilasciatoDa',
       match: /\b(rilasciato da|rilasciata da|rilasciato|rilascio ente|ente|ente di rilascio|ente rilascio|ente emittente|ente emettitore|emettitore|emittente|autorita di rilascio|autorita|emesso da|issued by|issuer|issuing ?authority|issuing ?body|luogo di rilascio|luogo di emissione|luogo emissione|place of issue|rilasciatoda|enterilascio|document release place)\b/,
@@ -763,7 +791,7 @@
     },
     {
       key: 'dataRilascio',
-      match: /\b(data di rilascio|data rilascio|datarilascio|rilasciato il|rilasciata il|issue ?date|date of issue|issued on|data emissione|emesso il)\b/,
+      match: /\b(data di rilascio|data rilascio|datarilascio|rilasciato il|rilasciata il|issue ?date|date of issue|issued on|data emissione|data di emissione|data dell emissione|emesso il|emessa il)\b/,
       kind: 'date',
       exclude: /\b(scadenza|expiry|expire|nascita|birth)\b/,
       value: (p, d) => formatStoredDate(p.dataRilascio, d)
@@ -1116,6 +1144,10 @@
     if (def.match.test(d.label)) s += 40;
 
     if (s === 0) return 0;
+
+    // Un campo con segnaposto "gg/mm/aaaa" vuole la data INTERA, non solo giorno, mese o anno
+    if (/^(giorno|mese|anno)(?!Nascita$)|^(giorno|mese|anno)Nascita$/.test(def.key) &&
+        /\b(gg|dd)[\s\/.\-]+mm[\s\/.\-]+(aaaa|yyyy|aa|yy)\b/.test(text)) return 0;
 
     // Definizioni che valgono solo se un UNICO campo chiede DUE dati insieme (via + civico).
     // Le due parole devono stare nella stessa fonte: altrimenti "Numero civico" dentro una
@@ -1555,15 +1587,51 @@
     return (input.files && input.files.length > 0) || dropConsegnato;
   }
 
+  /** Pulsanti tipo "CARICA DOCUMENTO" che fanno comparire il campo file solo dopo il clic. */
+  const RX_PULSANTE_DOC = /^(carica|caricare|allega|aggiungi|invia|upload|seleziona)\b.{0,25}\b(document|foto del document|immagin|carta d identita|fronte|file)/;
+  function pulsanteCaricaDocumento() {
+    for (const el of document.querySelectorAll('button, [role="button"], a, label, .btn, [class*="upload" i]')) {
+      if (!isVisible(el) || el.closest('#cr-autofill-toast, #cr-autofill-btn')) continue;
+      const t = norm(el.innerText || el.getAttribute('aria-label') || '').replace(/^[^a-z0-9]+/, '');   // via icone/emoji davanti
+      if (t.length > 60 || !RX_PULSANTE_DOC.test(t)) continue;
+      if (/registr|conferma|invia la richiesta|crea conto/.test(t)) continue;   // mai il pulsante finale
+      return el;
+    }
+    return null;
+  }
+
+  /** Se il campo file non c'è ancora, preme "Carica documento" e aspetta che compaia (fino a 3 s). */
+  async function apriCaricamento() {
+    if (collectFileInputs().length) return true;
+    const btn = pulsanteCaricaDocumento();
+    if (!btn || btn.dataset.crCaricaPremuto) return false;
+    btn.dataset.crCaricaPremuto = '1';
+    console.log('[Compila Registrazione] premo', norm(btn.innerText || ''));
+    realClick(btn);
+    for (let i = 0; i < 12; i++) {
+      await sleep(250);
+      if (collectFileInputs().length) return true;
+    }
+    // Niente campo file: il sito vuole la foto dal telefono (QR, link via SMS) o la webcam
+    const testo = norm((document.body && document.body.innerText || '').slice(0, 20000));
+    if (/qr ?code|inquadra|scansiona|dal tuo (smartphone|telefono|cellulare)|fotocamera|webcam/.test(testo)) {
+      (window.__crManualFields ||= []).push({ el: null, label: 'caricamento documento (dal telefono/fotocamera)' });
+    } else {
+      (window.__crManualFields ||= []).push({ el: null, label: 'caricamento documento (premi tu «' + (btn.innerText || 'Carica documento').trim().slice(0, 30) + '»)' });
+    }
+    return false;
+  }
+
   async function uploadDocuments() {
     const res = await chrome.storage.local.get(DOCS_KEY);
     const docs = res[DOCS_KEY] || {};
     const fronte = docs.fronte ? await dataUrlToFile(docs.fronte) : null;
     const retro = docs.retro ? await dataUrlToFile(docs.retro) : null;
     if (!fronte && !retro) {
-      if (collectFileInputs().length) REPORT.note.push('la pagina chiede un documento ma nel profilo non ci sono foto salvate');
+      if (collectFileInputs().length || pulsanteCaricaDocumento()) REPORT.note.push('la pagina chiede un documento ma nel profilo non ci sono foto salvate');
       return 0;
     }
+    if (!collectFileInputs().length) await apriCaricamento();
 
     const inputs = collectFileInputs().filter((el) => {
       const accept = norm(el.getAttribute('accept') || '');
@@ -1755,6 +1823,8 @@
     if (def.key.startsWith('stato') || def.key === 'nazionalitaRilascio') list.push('Italia', 'Italy', 'Italiana', 'IT', 'ITA');
     if (def.key === 'tipoDocumento') {
       const v = norm(list[0]);
+      // CIE: prima le scritture "elettronica", altrimenti vince la voce "Carta di identità" semplice
+      if (/elettronic|\bcie\b/.test(v)) list.push('Carta di identità elettronica', "Carta d'identità elettronica", 'Carta identità elettronica', 'CIE');
       if (/carta|identita|\bci\b|cie/.test(v)) list.push("Carta d'identità", 'Carta di identità', 'Carta identità', "Carta d'identità elettronica", 'CIE', 'CI', 'Identity card', 'ID card');
       else if (/patente|licen/.test(v)) list.push('Patente', 'Patente di guida', 'Driving licence', 'Driver license');
       else if (/passaporto|passport/.test(v)) list.push('Passaporto', 'Passport');
@@ -2453,7 +2523,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.86'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.87'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   /** Oggetti comuni, senza accenti né apostrofi (alcuni siti li rifiutano), da 4 a 11 lettere. */

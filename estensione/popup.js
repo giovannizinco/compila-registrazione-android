@@ -11,7 +11,7 @@ const FIELDS = [
   'giornoNascita', 'meseNascita', 'meseNascitaTesto', 'annoNascita',
   'comuneNascita', 'provinciaNascitaSigla', 'provinciaNascita', 'statoNascita',
   'via', 'civico', 'cap', 'comuneResidenza', 'provinciaResidenzaSigla', 'provinciaResidenza',
-  'tipoDocumento', 'numeroDocumento', 'rilasciatoDa', 'nazionalitaRilascio',
+  'tipoDocumento', 'numeroDocumento', 'rilasciatoDa', 'enteRilascio', 'nazionalitaRilascio',
   'comuneRilascio', 'provinciaRilascioSigla', 'dataRilascio', 'dataScadenza',
   'telefono', 'email', 'professione',
   'nickBase', 'nickStyle', 'pwdLength', 'rispostaSegreta', 'limiteDeposito', 'periodicitaLimite'
