@@ -26,6 +26,37 @@ function normalizeDate(s) {
   return `${m[1].padStart(2, '0')}/${m[2].padStart(2, '0')}/${m[3]}`;
 }
 
+/**
+ * Controlla che le date del documento stiano in piedi, come fanno i siti:
+ * rilascio non nel futuro, scadenza dopo il rilascio e, per la carta d'identità,
+ * scadenza = compleanno successivo ai 10 anni dal rilascio.
+ * Restituisce un avviso da mostrare, o '' se tutto torna.
+ */
+function controllaDateDocumento(d) {
+  const leggi = (t) => { const m = String(t || '').match(/^(\d{2})\/(\d{2})\/(\d{4})$/); return m ? new Date(+m[3], +m[2] - 1, +m[1]) : null; };
+  const fmt = (x) => `${String(x.getDate()).padStart(2, '0')}/${String(x.getMonth() + 1).padStart(2, '0')}/${x.getFullYear()}`;
+  const piuAnni = (x, n) => new Date(x.getFullYear() + n, x.getMonth(), x.getDate());
+  const R = leggi(d.dataRilascio), S = leggi(d.dataScadenza);
+  const oggi = new Date(); oggi.setHours(0, 0, 0, 0);
+  if (R && R > oggi) return `⚠ La data di rilascio (${d.dataRilascio}) è nel futuro: i siti la rifiutano. Controlla l'anno sul documento.`;
+  if (S && S < oggi) return `⚠ Il documento è scaduto il ${d.dataScadenza}: i siti non lo accettano.`;
+  if (!R || !S) return '';
+  if (S <= R) return '⚠ La data di scadenza è prima della data di rilascio.';
+  const tipo = String(d.tipoDocumento || '').toLowerCase();
+  if (!/carta|identit|cie/.test(tipo)) return '';
+  // Carta d'identità: dura 10 anni e scade al compleanno successivo. Rilascio valido se cade
+  // tra (scadenza − 11 anni, scadenza − 10 anni].
+  const da = piuAnni(S, -11); da.setDate(da.getDate() + 1);
+  const a = piuAnni(S, -10);
+  const compleanno = +d.giornoNascita === S.getDate() && +d.meseNascita === S.getMonth() + 1;
+  if ((d.giornoNascita && d.meseNascita && compleanno) || !(d.giornoNascita && d.meseNascita)) {
+    if (R < da || R > a) {
+      return `⚠ Date del documento incoerenti: con scadenza ${d.dataScadenza} il rilascio dovrebbe essere tra il ${fmt(da)} e il ${fmt(a)} (la carta d'identità scade al compleanno dopo 10 anni). Molti siti segnano errore sulla data di emissione.`;
+    }
+  }
+  return '';
+}
+
 const MESI = [
   'Gennaio', 'Febbraio', 'Marzo', 'Aprile', 'Maggio', 'Giugno',
   'Luglio', 'Agosto', 'Settembre', 'Ottobre', 'Novembre', 'Dicembre'
@@ -38,7 +69,7 @@ function showStatus(msg, type = 'ok') {
   statusEl.textContent = msg;
   statusEl.className = type;
   clearTimeout(showStatus._t);
-  showStatus._t = setTimeout(() => { statusEl.textContent = ''; statusEl.className = ''; }, 3500);
+  showStatus._t = setTimeout(() => { statusEl.textContent = ''; statusEl.className = ''; }, type === 'err' ? 12000 : 3500);
 }
 
 /** Legge i valori dal form e li normalizza (trim, maiuscole dove serve, zero-padding). */
@@ -276,6 +307,12 @@ async function clearHistory() {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'local' && changes[HISTORY_KEY]) renderHistory(changes[HISTORY_KEY].newValue || []);
   });
+
+  // Avviso subito, mentre si scrivono le date del documento
+  ['dataRilascio', 'dataScadenza', 'tipoDocumento', 'giornoNascita', 'meseNascita'].forEach((id) => {
+    const el = $(id);
+    if (el) el.addEventListener('change', () => { const avviso = controllaDateDocumento(readForm()); if (avviso) showStatus(avviso, 'err'); });
+  });
 })();
 
 async function save(e) {
@@ -283,7 +320,8 @@ async function save(e) {
   const data = readForm();
   await chrome.storage.local.set({ [STORAGE_KEY]: data });
   writeForm(data); // riflette le normalizzazioni (es. mese testo)
-  showStatus('Dati salvati ✔');
+  const avviso = controllaDateDocumento(data);
+  showStatus(avviso ? 'Dati salvati ✔ — ' + avviso : 'Dati salvati ✔', avviso ? 'err' : undefined);
 }
 
 async function clearAll() {
