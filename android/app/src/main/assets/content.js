@@ -1076,6 +1076,14 @@
     // Nelle tendine si prova prima il nome esteso: è quello che l'utente vede ("Vicenza"),
     // mentre la sigla resta come alternativa per i menu che elencano "VI"
     if (d.type === 'select' || d.el.getAttribute('role') === 'combobox' || d.el.__crWidgetSelect) return [estesa, sigla].filter(Boolean);
+    // Campi con suggerimenti (mat-autocomplete di Planetwin/Lottomatica, datalist, typeahead):
+    // la lista filtra per nome, "VI" mostrerebbe Vibo Valentia/Viterbo e non conferma niente
+    const el = d.el;
+    const suggerimenti = el.getAttribute('aria-autocomplete') || el.getAttribute('list') ||
+      /listbox/.test(el.getAttribute('aria-haspopup') || '') || /autocomplete|typeahead|ui-autocomplete/i.test(el.className || '');
+    // segnaposto d'esempio con un nome per esteso ("es. Roma") → vuole il nome
+    const esempioEsteso = /\b(es|ex|esempio|e\.?g)\b\.?\s*[A-Za-zÀ-ÿ]{4,}/i.test(el.getAttribute('placeholder') || '');
+    if (estesa && (suggerimenti || esempioEsteso) && d.maxLength !== 2) return estesa;
     const hint = d.attrs + ' ' + d.label;
     if (d.maxLength === 2 || /\bsigla\b|\babbr\b|\bcode\b|\bpr\b|\(2\)|due lettere/.test(hint)) return sigla;
     if (/estes|complet|nome|name|full/.test(hint)) return estesa;
@@ -2523,7 +2531,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.87'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.88'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   /** Oggetti comuni, senza accenti né apostrofi (alcuni siti li rifiutano), da 4 a 11 lettere. */
