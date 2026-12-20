@@ -1726,11 +1726,27 @@
     return false;
   }
 
-  async function uploadDocuments() {
-    const res = await chrome.storage.local.get(DOCS_KEY);
-    const docs = res[DOCS_KEY] || {};
+  /**
+   * Foto del documento, lette dallo storage UNA volta per pagina e solo quando servono: sono
+   * qualche MB l'una e sul telefono caricarle a ogni compilazione (e a ogni step) faceva
+   * chiudere la pagina per mancanza di memoria.
+   */
+  async function fotoDocumento() {
+    if (window.__crFotoDoc) return window.__crFotoDoc;
+    let res = await chrome.storage.local.get(DOCS_KEY);
+    let docs = res[DOCS_KEY] || {};
+    res = null;
     const fronte = docs.fronte ? await dataUrlToFile(docs.fronte) : null;
     const retro = docs.retro ? await dataUrlToFile(docs.retro) : null;
+    docs = null;   // via le stringhe base64: restano solo i File (binari, metà memoria)
+    window.__crFotoDoc = { fronte, retro };
+    return window.__crFotoDoc;
+  }
+
+  async function uploadDocuments() {
+    // Niente campo file e niente pulsante "Carica documento": le foto non si toccano nemmeno
+    if (!collectFileInputs().length && !pulsanteCaricaDocumento()) return 0;
+    const { fronte, retro } = await fotoDocumento();
     if (!fronte && !retro) {
       if (collectFileInputs().length || pulsanteCaricaDocumento()) REPORT.note.push('la pagina chiede un documento ma nel profilo non ci sono foto salvate');
       return 0;
@@ -2629,7 +2645,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.90'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.91'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   /** Oggetti comuni, senza accenti né apostrofi (alcuni siti li rifiutano), da 4 a 11 lettere. */
