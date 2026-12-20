@@ -3578,7 +3578,22 @@
    * "peer-invalid:…", "aria-[invalid]:…"), che contengono "error"/"invalid" anche senza nessun errore
    * (Snai, Sisal: le etichette dei campi risultavano errori).
    */
-  const classiAttive = (cls) => String(cls || '').split(/\s+/).filter((c) => c && !c.includes(':') && !c.includes('[')).join(' ');
+  function classiAttive(cls, el) {
+    const out = [];
+    for (const c of String(cls || '').split(/\s+/)) {
+      if (!c) continue;
+      if (!c.includes(':') && !c.includes('[')) { out.push(c); continue; }
+      // "group-data-[ui-state=error]:text-…" vale solo se il .group intorno ha data-ui-state="error"
+      const m = el && c.match(/^group-data-\[([\w-]+)=([\w-]+)\]:(.+)$/);
+      if (m) {
+        try {
+          const g = el.closest('.group');
+          if (g && g.getAttribute('data-' + m[1]) === m[2]) out.push(m[2] + ' ' + m[3]);
+        } catch (_) {}
+      }
+    }
+    return out.join(' ');
+  }
   const RX_NON_MESSAGGIO = /(^|[\s_-])(icon|ico|svg|line|ri|fa|material-icons|mdi)([\s_-]|$)|^ri-|^fa-|^mdi-/i;
   const RX_PAROLE_ERRORE = /\b(errore|errato|errata|non valid[oa]|non e valid[oa]|non corretto|non corrisponde|non consentit|obbligatori|richiest[oa]|inserisci|inserire|compila|seleziona|gia (registrat|in uso|present|associat|utilizzat|esistent)|impossibile|non e possibile|riprova|scadut|troppo (corto|lungo|breve)|almeno \d+|minimo \d+|massimo \d+|formato|invalid|required|already|wrong|failed|must|cannot)\b/;
   const SEL_CAMPO = '.form-group, .form-field, .form-item, .form-row, .field, .input-wrapper, .input-group, mat-form-field, .mat-form-field, .mat-mdc-form-field, .fh-text-input, .dynamic-form-control, [class*="form-control-wrapper" i]';
@@ -3590,7 +3605,8 @@
       const m = getComputedStyle(n).color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
       if (!m) return false;
       const [r, g, b] = m.slice(1).map(Number);
-      return r >= 170 && g <= 100 && b <= 100;
+      // rosso pieno, o rosso chiaro/salmone dei temi scuri (Snai: rgb(239,139,136))
+      return (r >= 170 && g <= 100 && b <= 100) || (r >= 200 && r - g >= 70 && r - b >= 70);
     } catch (_) { return false; }
   }
 
@@ -3610,7 +3626,7 @@
         const n = doc.getElementById(id);
         if (!n || !isVisible(n) || nostroElemento(n)) continue;
         const t = (n.textContent || '').trim();
-        const cls = classiAttive(n.className);
+        const cls = classiAttive(n.className, n);
         if (sembraMessaggio(t) && (RX_CLASSE_ERRORE.test(cls) || n.getAttribute('role') === 'alert' || testoRosso(n)
           || (el.getAttribute('aria-invalid') === 'true' && RX_PAROLE_ERRORE.test(norm(t))))) return t;
       }
@@ -3627,7 +3643,7 @@
       for (const n of box.querySelectorAll('*')) {
         if (n === el || n.contains(el) || n.querySelector('input, select, textarea') || nostroElemento(n)) continue;
         if (!isVisible(n)) continue;
-        const cls = classiAttive(n.className && n.className.baseVal !== undefined ? n.className.baseVal : n.className || '');
+        const cls = classiAttive(n.className && n.className.baseVal !== undefined ? n.className.baseVal : n.className || '', n);
         if (['I', 'SVG', 'PATH', 'USE', 'IMG'].includes(n.tagName.toUpperCase()) || RX_NON_MESSAGGIO.test(cls)) continue;
         // solo il testo "proprio" dell'elemento più interno
         if (Array.from(n.children).some((c) => (c.textContent || '').trim() && isVisible(c) && !['B', 'STRONG', 'EM', 'SPAN', 'A'].includes(c.tagName))) continue;
@@ -3650,7 +3666,7 @@
       if (!isVisible(n) || nostroElemento(n) || n.closest(SEL_CAMPO)) continue;
       const t = (n.innerText || n.textContent || '').replace(/\s+/g, ' ').trim();
       if (!sembraMessaggio(t)) continue;
-      const cls = classiAttive(n.className);
+      const cls = classiAttive(n.className, n);
       const marcato = /danger|error|errore|invalid/i.test(cls);
       if (!marcato && !RX_PAROLE_ERRORE.test(norm(t))) continue;   // un avviso qualunque ("Benvenuto!") non è un errore
       if (!out.includes(t)) out.push(t.length > 160 ? t.slice(0, 157) + '…' : t);
