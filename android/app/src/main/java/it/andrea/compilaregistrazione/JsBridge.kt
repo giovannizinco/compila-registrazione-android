@@ -134,6 +134,25 @@ class JsBridge(private val ctx: Context) {
         false
     }
 
+    /** Segnalazione anonima degli errori: POST al Modulo Google (solo quell'indirizzo), in background. */
+    @JavascriptInterface
+    fun inviaSegnalazione(url: String, dati: String) {
+        if (!Regex("^https://docs\\.google\\.com/forms/d/e/[\\w-]+/formResponse$").matches(url)) return
+        Thread {
+            try {
+                val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                c.requestMethod = "POST"
+                c.doOutput = true
+                c.connectTimeout = 10000
+                c.readTimeout = 10000
+                c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
+                c.outputStream.use { it.write(dati.toByteArray(Charsets.UTF_8)) }
+                c.responseCode
+                c.disconnect()
+            } catch (e: Exception) { Diagnostica.aggiungi(ctx, "segnalazione non inviata: ${e.message}") }
+        }.start()
+    }
+
     /** Copia negli appunti di Android (nella WebView del Profilo la copia "web" può essere bloccata). */
     @JavascriptInterface
     fun copia(testo: String): Boolean = try {

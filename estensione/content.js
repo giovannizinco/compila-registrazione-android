@@ -961,6 +961,10 @@
     const testo = e && e.message ? e.message : String(e);
     REPORT.errori.push(`${dove}: ${testo}`);
     console.warn('[Compila Registrazione]', dove, e);
+    // errori veri del motore (non quelli della pagina): segnalazione con lo stack
+    if (dove !== 'errore pagina' && dove !== 'promessa non gestita') {
+      try { setTimeout(() => inviaSegnalazione('errore', `${dove}: ${testo}\n${(e && e.stack || '').split('\n').slice(0, 4).join('\n')}`), 0); } catch (_) {}
+    }
     try { if (typeof CRBridge !== 'undefined' && CRBridge && CRBridge.log) CRBridge.log(`${dove}: ${testo}`); } catch (_) {}
   }
 
@@ -999,6 +1003,98 @@
       REPORT.errori.forEach((r) => righe.push('  ⚠ ' + r));
     }
     return righe.join('\n');
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Segnalazioni automatiche degli errori (anonime)                     */
+  /*  Quando il riepilogo è ⚠/⛔ o il motore va in errore, parte una       */
+  /*  segnalazione verso un Modulo Google, per correggere il sito nella   */
+  /*  versione successiva. MAI valori: solo sito, versione, riepilogo e   */
+  /*  struttura dei campi. Si spegne dal Profilo (noSegnalazioni).        */
+  /* ------------------------------------------------------------------ */
+  const SEGNALAZIONI_URL = 'https://docs.google.com/forms/d/e/1FAIpQLSfx9i6lONH9fx8qt038QzgxjsN5A6qmFDHGlWaAsGiQcV5T4g/formResponse';
+  const SEGNALAZIONI_CAMPO = 'entry.1781565148';
+  const K_SEGNALATE = 'crSegnalazioniInviate';
+  let profiloPerPulizia = null;
+
+  /** Toglie dal testo tutto ciò che potrebbe essere un dato personale. */
+  function anonimo(testo) {
+    let t = String(testo == null ? '' : testo);
+    const p = profiloPerPulizia || {};
+    // i valori del profilo, dai più lunghi ai più corti (nome, cognome, CF, documento, email, telefono…)
+    const valori = Object.entries(p)
+      .filter(([k, v]) => typeof v === 'string' && v.trim().length >= 3 && !/^(flags|pwdLength|nickStyle|avanzamento|tipoDocumento|nazionalitaRilascio|statoNascita|enteRilascio|sesso)/.test(k))
+      .map(([, v]) => v.trim()).sort((a, b) => b.length - a.length);
+    for (const v of valori) {
+      const rx = new RegExp(v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+      t = t.replace(rx, '•');
+    }
+    return t
+      .replace(/[A-Z]{6}\d{2}[A-EHLMPR-T]\d{2}[A-Z]\d{3}[A-Z]/gi, '[CF]')
+      .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, '[email]')
+      .replace(/\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b/g, '[IBAN]')
+      .replace(/\b[A-Z]{1,3}\d{5,}[A-Z]{0,3}\b/g, '[documento]')
+      .replace(/\d{5,}/g, '[numero]');
+  }
+
+  /** Struttura dei campi visibili, senza i valori. */
+  function strutturaCampi() {
+    try {
+      return collectFields().filter((el) => isVisible(el) || isVisible(contenitoreTendina(el) || el)).slice(0, 60).map((el) => {
+        const errore = (() => { try { return testoErrore(el) || ''; } catch (_) { return ''; } })();
+        return [
+          el.tagName.toLowerCase() + (el.type && el.tagName === 'INPUT' ? ':' + el.type : '') + (el.getAttribute('role') ? '[' + el.getAttribute('role') + ']' : ''),
+          anonimo((labelTextFor(el) || el.getAttribute('aria-label') || el.placeholder || '').slice(0, 60)),
+          anonimo(`${el.name || ''}#${el.id || ''}`.slice(0, 60)),
+          (el.type === 'checkbox' || el.type === 'radio') ? (el.checked ? 'spuntato' : 'no') : (String(el.value || '').trim() ? 'pieno' : 'vuoto'),
+          errore ? anonimo(errore.slice(0, 100)) : ''
+        ].filter(Boolean).join(' | ');
+      });
+    } catch (e) { return ['struttura non disponibile: ' + (e.message || e)]; }
+  }
+
+  async function inviaSegnalazione(tipo, riepilogo) {
+    try {
+      const st = await chrome.storage.local.get([STORAGE_KEY, K_SEGNALATE]);
+      const profilo = st[STORAGE_KEY] || {};
+      if (profilo.segnalazioni === false) return;   // spente dal Profilo
+      profiloPerPulizia = profilo;
+      const pagina = location.hostname + location.pathname;
+      // lo stesso problema sullo stesso sito parte una volta al giorno
+      const oggi = new Date().toISOString().slice(0, 10);
+      const chiave = `${pagina}|${tipo}|${String(riepilogo).slice(0, 80)}`;
+      const inviate = Object.fromEntries(Object.entries(st[K_SEGNALATE] || {}).filter(([, d]) => d === oggi));
+      if (inviate[chiave]) return;
+      inviate[chiave] = oggi;
+      await chrome.storage.local.set({ [K_SEGNALATE]: inviate });
+
+      const diagnostica = testoReport().split('\n')
+        .map((r) => r.replace(/^(\s*✔ [\w]+) = .*/, '$1'))       // dei compilati resta solo il nome del campo
+        .map((r) => anonimo(r.replace(/(https?:\/\/[^\s?#]+)[?#]\S*/g, '$1')))   // niente parametri negli indirizzi
+        .join('\n');
+      const corpo = JSON.stringify({
+        v: VERSIONE_MOTORE,
+        dove: (typeof CRBridge !== 'undefined' && CRBridge) ? 'app' : 'chrome',
+        quando: new Date().toISOString(),
+        tipo,
+        pagina,
+        titolo: anonimo(document.title || '').slice(0, 80),
+        riepilogo: anonimo(riepilogo).slice(0, 400),
+        campi: strutturaCampi(),
+        diagnostica: diagnostica.slice(0, 6000)
+      }, null, 1).slice(0, 30000);
+      const dati = new URLSearchParams({ [SEGNALAZIONI_CAMPO]: corpo }).toString();
+
+      // 1) dall'estensione: il service worker non ha i limiti (CSP) della pagina
+      try {
+        const r = await chrome.runtime.sendMessage({ type: 'SEGNALAZIONE', url: SEGNALAZIONI_URL, dati });
+        if (r && r.ok) return;
+      } catch (_) {}
+      // 2) app Android: invio nativo
+      try { if (typeof CRBridge !== 'undefined' && CRBridge && CRBridge.inviaSegnalazione) { CRBridge.inviaSegnalazione(SEGNALAZIONI_URL, dati); return; } } catch (_) {}
+      // 3) ultima spiaggia: dalla pagina
+      try { navigator.sendBeacon(SEGNALAZIONI_URL, new Blob([dati], { type: 'application/x-www-form-urlencoded' })); } catch (_) {}
+    } catch (_) { /* la segnalazione non deve mai disturbare la compilazione */ }
   }
 
   /* ------------------------------------------------------------------ */
@@ -2531,7 +2627,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.88'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.89'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   /** Oggetti comuni, senza accenti né apostrofi (alcuni siti li rifiutano), da 4 a 11 lettere. */
@@ -3072,6 +3168,8 @@
     pezzi.push(ver, 'tocca per i dettagli');
 
     // Nell'app Android il problema viene segnalato anche fuori dalla pagina, con un avviso di sistema
+    // ⚠ / ⛔ (escluso «già registrati» e «fermato da te», che non sono difetti del motore)
+    if (/^[⚠⛔]/.test(riga1) && !/già registrat|fermato da te|captcha/i.test(riga1)) inviaSegnalazione('riepilogo', riga1);
     try {
       if (typeof CRBridge !== 'undefined' && CRBridge) {
         if ((daFare.length || blocco) && CRBridge.reportProblem) CRBridge.reportProblem(riga1.replace(/^[⚠⛔]\s*/, ''));

@@ -39,6 +39,13 @@ async function runInAllFrames(tabId, type) {
 // fare fetch di risorse dell'estensione, per via della CSP della pagina) e la tiene in cache.
 let comuniCache = null;
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  // Segnalazione anonima degli errori verso il Modulo Google (solo quell'indirizzo)
+  if (msg?.type === 'SEGNALAZIONE') {
+    if (!/^https:\/\/docs\.google\.com\/forms\/d\/e\/[\w-]+\/formResponse$/.test(msg.url || '')) { sendResponse({ ok: false }); return true; }
+    fetch(msg.url, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: msg.dati })
+      .then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
+    return true;
+  }
   // Esegue un pezzo di codice nel "mondo" della pagina: serve per i link href="javascript:…"
   // (ASP.NET __doPostBack), che Chrome non lascia partire da uno script di estensione.
   if (msg?.type === 'RUN_IN_PAGE') {
