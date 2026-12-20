@@ -344,9 +344,26 @@
     } catch (_) { return node.textContent || ''; }
   }
 
+  /** Testo che è solo un segnaposto di tendina ("Sfoglia", "Seleziona"…), non un'etichetta. */
+  const soloSegnaposto = (t) => /^(sfoglia|seleziona( un[ao]?)?|scegli|select|choose|browse|--+|\.\.\.)?$/.test(norm(t || '').replace(/\s+/g, ' ').trim());
+
+  /** Etichetta "sopra" il componente: la <label> sorella di uno dei contenitori (PrimeVue, Fastbet). */
+  function etichettaSopra(el) {
+    for (let n = el, i = 0; n && i < 4; n = n.parentElement, i++) {
+      for (let prima = n.previousElementSibling, j = 0; prima && j < 2; prima = prima.previousElementSibling, j++) {
+        if (prima.querySelector && prima.querySelector('input, select, textarea, [role="combobox"]')) break;
+        const t = (prima.textContent || '').trim();
+        if (/^(LABEL|LEGEND|SPAN|P|DIV|H\d|STRONG|B)$/.test(prima.tagName) && t && t.length <= 60 && !soloSegnaposto(t)) return t;
+      }
+    }
+    return '';
+  }
+
   function labelTextFor(el) {
     const testo = labelTextFor0(el);
-    if (testo && testo.trim()) return testo;
+    if (testo && testo.trim() && !soloSegnaposto(testo)) return testo;
+    // Tendina che come testo ha solo "Sfoglia": l'etichetta vera sta sopra (Fastbet, PrimeVue)
+    if (testo && soloSegnaposto(testo)) { const sopra = etichettaSopra(el); if (sopra) return sopra; }
     // Tendine ng-select & co.: la parte cliccabile è un <div role=combobox> senza etichetta propria;
     // l'etichetta punta all'input interno (labelForId) o sta subito sopra il componente
     try {
@@ -480,7 +497,7 @@
     // autocomplete="new-password" su un campo che password non è (trucco per spegnere il riempimento
     // del browser, Casinò di Venezia): non deve far sembrare il campo una password, né escluderlo
     const finto = (a, v) => a === 'autocomplete' && /password/i.test(v) && (el.type || '').toLowerCase() !== 'password';
-    const attrText = attrs.map((a) => { const v = el.getAttribute(a) || ''; return finto(a, v) ? '' : v; }).join(' ');
+    const attrText = attrs.map((a) => { const v = el.getAttribute(a) || ''; return finto(a, v) || (a === 'aria-label' && soloSegnaposto(v)) ? '' : v; }).join(' ');
     return {
       el,
       attrs: norm(attrText),
@@ -3065,6 +3082,7 @@
     // Domande segrete (anche più d'una): le completa e le registra
     let segrete = { coppie: [], filled: 0 };
     try { segrete = await fillDomandeSegrete(profile); } catch (e) { segnala('domande segrete', e); }
+    try { if (sessoDaRiquadri(profile)) filled++; } catch (e) { segnala('sesso (riquadri)', e); }
     filled += segrete.filled;
 
     // Se sono stati compilati username/password, memorizza le credenziali
@@ -3267,6 +3285,32 @@
       return (String(el.value || '').trim() || testo).slice(0, 120);
     } catch (e) { segnala('domanda segreta (tendina)', e); return ''; }
   }
+
+  /**
+   * Sesso scelto con riquadri role="radio" invece di veri radio (PrimeVue SelectButton su Fastbet:
+   * <div role="radio" aria-label="Maschio">). Si clicca quello giusto se nessuno è già scelto.
+   */
+  function sessoDaRiquadri(profile) {
+    const s = String(profile.sesso || '').trim().toUpperCase();
+    if (!s) return false;
+    const vuoleM = /^M/.test(s);
+    for (const g of document.querySelectorAll('[role="radiogroup"], [role="group"], .p-selectbutton')) {
+      if (!isVisible(g) || nostroElementoSicuro(g)) continue;
+      const voci = Array.from(g.querySelectorAll('[role="radio"], .p-button')).filter(isVisible);
+      if (voci.length < 2 || voci.length > 3) continue;
+      const testo = (v) => norm(v.getAttribute('aria-label') || v.textContent || '');
+      const m = voci.find((v) => /^(maschio|maschile|uomo|m|male|man)$/.test(testo(v)));
+      const f = voci.find((v) => /^(femmina|femminile|donna|f|female|woman)$/.test(testo(v)));
+      if (!m || !f) continue;
+      const giaScelto = voci.some((v) => v.getAttribute('aria-checked') === 'true' || v.getAttribute('aria-pressed') === 'true' || /p-highlight|active|selected/.test(String(v.className)));
+      if (giaScelto) continue;
+      realClick(vuoleM ? m : f);
+      REPORT.compilati.push('sesso = ' + (vuoleM ? 'M' : 'F') + ' (riquadri)');
+      return true;
+    }
+    return false;
+  }
+  function nostroElementoSicuro(n) { try { return !!n.closest('[id^="cr-autofill"], [id^="crtest"]'); } catch (_) { return false; } }
 
   async function fillDomandeSegrete(profile) {
     const risposta = String(profile.rispostaSegreta || '').trim();
