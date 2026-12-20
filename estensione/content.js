@@ -2490,7 +2490,7 @@
     // Input "nudo" dentro un contenitore di suggerimenti (Betpassion: .registration-autocomplete-wrapper
     // con .suggestion-box): si guarda il contenitore vicino, purché contenga solo questo campo
     if (el.tagName !== 'INPUT' || !/^(text|search|)$/.test(el.type || '')) return false;
-    for (let n = el.parentElement, i = 0; n && i < 4; n = n.parentElement, i++) {
+    for (let n = el.parentElement, i = 0; n && i < 7; n = n.parentElement, i++) {
       if (n.querySelectorAll('input:not([type="hidden"]), select, textarea').length > 1) break;
       if (/autocomplete|typeahead|suggest|combobox/i.test(String(n.className || ''))) return true;
     }
