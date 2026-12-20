@@ -2476,6 +2476,10 @@
   function setTextValueNoBlur(el, value) {
     el.focus();
     fire(el, 'focus');
+    // React ascolta "focusin" (che risale), non "focus": senza, campi come la città di Betpassion
+    // non si sentono attivi e non aprono i suggerimenti. Un clic completa il "tocco" dell'utente.
+    try { el.dispatchEvent(new FocusEvent('focusin', { bubbles: true })); } catch (_) {}
+    try { el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); } catch (_) {}
     const setter = nativeSetter(el);
     if (setter) setter.call(el, ''); else el.value = '';
     fire(el, 'input', { data: '' });
