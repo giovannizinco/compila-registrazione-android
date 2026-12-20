@@ -2846,7 +2846,19 @@
       if (!scelto) break;
       await sleep(600);
     }
-    try { await avviaRegistrazione(); } catch (e) { segnala('apertura modulo', e); }
+    let aperto = false;
+    try { aperto = await avviaRegistrazione(); } catch (e) { segnala('apertura modulo', e); }
+    // Dopo "Registrati" può comparire un'altra scelta (Sisal/Snai: foto del documento o
+    // «Preferisci inserire tu i dati? Continua qui»)
+    if (aperto === true) {
+      await sleep(800);
+      for (let giro = 0; giro < 2; giro++) {
+        let scelto = false;
+        try { scelto = await scegliMetodoClassico(); } catch (e) { segnala('scelta metodo', e); }
+        if (!scelto) break;
+        await sleep(600);
+      }
+    }
     // Credenziali per questo sito (generate solo se la pagina ha davvero campi username/password)
     profile.__creds = await getCredentials(profile);
 
