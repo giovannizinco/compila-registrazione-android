@@ -2272,6 +2272,8 @@
     const selectors = [
       '[role="listbox"] [role="option"]', '[role="option"]',
       '.autocomplete-item, .autocomplete__option, .suggestion, .suggestions li, .dropdown-item, .dropdown-menu li',
+      // Betpassion: .suggestion-box > .suggestion-box-option; altri: suggestion-item, autocomplete-option…
+      '.suggestion-box-option, .suggestion-item, .suggestions-item, .suggestion-option, .autocomplete-option, .autocomplete-suggestion, .typeahead-option, [class*="suggestion-box"] > div',
       '.select2-results__option, .ui-menu-item, .mat-option, .mat-mdc-option, .v-list-item, .MuiAutocomplete-option, .el-select-dropdown__item, .ant-select-item-option, .ng-option, .vs__dropdown-option, .choices__item--selectable, .ts-dropdown .option, .tt-suggestion, .pac-item'
     ];
     // Se aria-controls / aria-owns punta a un listbox, usalo per primo
@@ -2416,10 +2418,19 @@
       let opts = [];
       const t0 = Date.now();
       await sleep(DROPDOWN_WAIT);
+      let riscritto = false;
       while (true) {
         opts = vociVere(findDropdownOptions(el));
         const tuttoQui = opts.some((o) => norm(o.textContent).startsWith(nc) || looseEquals(o.textContent, c));
         if (tuttoQui || (opts.length && Date.now() - t0 > 1500) || Date.now() - t0 > 6000) break;
+        // Nessuna voce dopo 2,5 s: l'elenco del sito arriva DOPO la digitazione (Betpassion ricarica
+        // le città quando si conferma lo stato) e non si aggiorna da solo. Si cancella e si riscrive una volta.
+        if (!riscritto && !opts.length && Date.now() - t0 > 2500) {
+          riscritto = true;
+          setTextValueNoBlur(el, '');
+          await sleep(400);
+          setTextValueNoBlur(el, c);
+        }
         await sleep(250);
       }
       if (opts.length) {
@@ -2474,6 +2485,10 @@
   function setTextValueNoBlur(el, value) {
     el.focus();
     fire(el, 'focus');
+    // React ascolta "focusin" (che risale), non "focus": senza, campi come la città di Betpassion
+    // non si sentono attivi e non aprono i suggerimenti. Un clic completa il "tocco" dell'utente.
+    try { el.dispatchEvent(new FocusEvent('focusin', { bubbles: true })); } catch (_) {}
+    try { el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); } catch (_) {}
     const setter = nativeSetter(el);
     if (setter) setter.call(el, ''); else el.value = '';
     fire(el, 'input', { data: '' });
@@ -2483,8 +2498,16 @@
 
   function isCombobox(el) {
     const role = el.getAttribute('role');
-    return role === 'combobox' || el.getAttribute('aria-autocomplete') === 'list' || el.hasAttribute('list')
-      || el.getAttribute('aria-haspopup') === 'listbox' || /autocomplete|typeahead|combobox/.test(norm(el.className));
+    if (role === 'combobox' || el.getAttribute('aria-autocomplete') === 'list' || el.hasAttribute('list')
+      || el.getAttribute('aria-haspopup') === 'listbox' || /autocomplete|typeahead|combobox/.test(norm(el.className))) return true;
+    // Input "nudo" dentro un contenitore di suggerimenti (Betpassion: .registration-autocomplete-wrapper
+    // con .suggestion-box): si guarda il contenitore vicino, purché contenga solo questo campo
+    if (el.tagName !== 'INPUT' || !/^(text|search|)$/.test(el.type || '')) return false;
+    for (let n = el.parentElement, i = 0; n && i < 7; n = n.parentElement, i++) {
+      if (n.querySelectorAll('input:not([type="hidden"]), select, textarea').length > 1) break;
+      if (/autocomplete|typeahead|suggest|combobox/i.test(String(n.className || ''))) return true;
+    }
+    return false;
   }
 
   /* ------------------------------------------------------------------ */
@@ -2645,7 +2668,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.91'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.92'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   /** Oggetti comuni, senza accenti né apostrofi (alcuni siti li rifiutano), da 4 a 11 lettere. */
@@ -2815,8 +2838,27 @@
     REPORT.indirizzo = location.href.slice(0, 120);
     REPORT.compilati = []; REPORT.nonRiusciti = []; REPORT.nonRiconosciuti = []; REPORT.note = [];
     try { await chiudiBannerCookie(); } catch (e) { segnala('banner cookie', e); }
-    try { await scegliMetodoClassico(); } catch (e) { segnala('scelta metodo', e); }
-    try { await avviaRegistrazione(); } catch (e) { segnala('apertura modulo', e); }
+    // Una scelta può portare a un'altra (Sisal: «Registrati» → pagina della foto del documento →
+    // «Preferisci inserire tu i dati? Continua qui»): si ricontrolla la pagina nuova, max 3 volte
+    for (let giro = 0; giro < 3; giro++) {
+      let scelto = false;
+      try { scelto = await scegliMetodoClassico(); } catch (e) { segnala('scelta metodo', e); }
+      if (!scelto) break;
+      await sleep(600);
+    }
+    let aperto = false;
+    try { aperto = await avviaRegistrazione(); } catch (e) { segnala('apertura modulo', e); }
+    // Dopo "Registrati" può comparire un'altra scelta (Sisal/Snai: foto del documento o
+    // «Preferisci inserire tu i dati? Continua qui»)
+    if (aperto === true) {
+      await sleep(800);
+      for (let giro = 0; giro < 2; giro++) {
+        let scelto = false;
+        try { scelto = await scegliMetodoClassico(); } catch (e) { segnala('scelta metodo', e); }
+        if (!scelto) break;
+        await sleep(600);
+      }
+    }
     // Credenziali per questo sito (generate solo se la pagina ha davvero campi username/password)
     profile.__creds = await getCredentials(profile);
 
@@ -3374,7 +3416,9 @@
     // Se il modulo è già aperto non si sceglie più niente: rifarlo rimanderebbe indietro
     // (BetFlag: la pagina classica contiene ancora la scritta "REGISTRAZIONE CLASSICA")
     const campiVisibili = Array.from(document.querySelectorAll('input:not([type=hidden]), select, textarea'))
-      .filter((e) => isVisible(e) && !/^(submit|button|image|reset)$/i.test(e.type || '') && !isLoginContext(e));
+      .filter((e) => isVisible(e) && !/^(submit|button|image|reset|radio|checkbox)$/i.test(e.type || '') && !isLoginContext(e));
+    // (pallini e caselle non contano: Sisal chiede "quale documento fotografare" con 3 pallini,
+    // e la via manuale "Continua qui" è proprio lì sotto)
     if (campiVisibili.length >= 3) return false;
 
     const testo = norm(((document.body && document.body.innerText) || '').slice(0, 4000));
@@ -3543,6 +3587,27 @@
      - in pagina contano gli avvisi veri (alert, toast, popup), non il testo qualunque: niente
        ricerche di parole su tutta la pagina, che fermavano il motore su banner e testi fissi. */
   const RX_CLASSE_ERRORE = /(^|[\s_-])(error|errors|errore|errori|invalid|is-invalid|has-error|danger|invalid-feedback|field-error|form-error|error-message|errormessage|error-msg|msg-error|mat-error|mat-mdc-form-field-error|validation-message|text-danger|alert-danger|alert-error|toast-error|notification-error|is-danger)([\s_-]|$)/i;
+  /**
+   * Classi davvero attive: via le varianti condizionali di Tailwind ("group-data-[ui-state=error]:text-…",
+   * "peer-invalid:…", "aria-[invalid]:…"), che contengono "error"/"invalid" anche senza nessun errore
+   * (Snai, Sisal: le etichette dei campi risultavano errori).
+   */
+  function classiAttive(cls, el) {
+    const out = [];
+    for (const c of String(cls || '').split(/\s+/)) {
+      if (!c) continue;
+      if (!c.includes(':') && !c.includes('[')) { out.push(c); continue; }
+      // "group-data-[ui-state=error]:text-…" vale solo se il .group intorno ha data-ui-state="error"
+      const m = el && c.match(/^group-data-\[([\w-]+)=([\w-]+)\]:(.+)$/);
+      if (m) {
+        try {
+          const g = el.closest('.group');
+          if (g && g.getAttribute('data-' + m[1]) === m[2]) out.push(m[2] + ' ' + m[3]);
+        } catch (_) {}
+      }
+    }
+    return out.join(' ');
+  }
   const RX_NON_MESSAGGIO = /(^|[\s_-])(icon|ico|svg|line|ri|fa|material-icons|mdi)([\s_-]|$)|^ri-|^fa-|^mdi-/i;
   const RX_PAROLE_ERRORE = /\b(errore|errato|errata|non valid[oa]|non e valid[oa]|non corretto|non corrisponde|non consentit|obbligatori|richiest[oa]|inserisci|inserire|compila|seleziona|gia (registrat|in uso|present|associat|utilizzat|esistent)|impossibile|non e possibile|riprova|scadut|troppo (corto|lungo|breve)|almeno \d+|minimo \d+|massimo \d+|formato|invalid|required|already|wrong|failed|must|cannot)\b/;
   const SEL_CAMPO = '.form-group, .form-field, .form-item, .form-row, .field, .input-wrapper, .input-group, mat-form-field, .mat-form-field, .mat-mdc-form-field, .fh-text-input, .dynamic-form-control, [class*="form-control-wrapper" i]';
@@ -3554,7 +3619,8 @@
       const m = getComputedStyle(n).color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
       if (!m) return false;
       const [r, g, b] = m.slice(1).map(Number);
-      return r >= 170 && g <= 100 && b <= 100;
+      // rosso pieno, o rosso chiaro/salmone dei temi scuri (Snai: rgb(239,139,136))
+      return (r >= 170 && g <= 100 && b <= 100) || (r >= 200 && r - g >= 70 && r - b >= 70);
     } catch (_) { return false; }
   }
 
@@ -3574,7 +3640,7 @@
         const n = doc.getElementById(id);
         if (!n || !isVisible(n) || nostroElemento(n)) continue;
         const t = (n.textContent || '').trim();
-        const cls = String(n.className || '');
+        const cls = classiAttive(n.className, n);
         if (sembraMessaggio(t) && (RX_CLASSE_ERRORE.test(cls) || n.getAttribute('role') === 'alert' || testoRosso(n)
           || (el.getAttribute('aria-invalid') === 'true' && RX_PAROLE_ERRORE.test(norm(t))))) return t;
       }
@@ -3591,12 +3657,13 @@
       for (const n of box.querySelectorAll('*')) {
         if (n === el || n.contains(el) || n.querySelector('input, select, textarea') || nostroElemento(n)) continue;
         if (!isVisible(n)) continue;
-        const cls = String(n.className && n.className.baseVal !== undefined ? n.className.baseVal : n.className || '');
+        const cls = classiAttive(n.className && n.className.baseVal !== undefined ? n.className.baseVal : n.className || '', n);
         if (['I', 'SVG', 'PATH', 'USE', 'IMG'].includes(n.tagName.toUpperCase()) || RX_NON_MESSAGGIO.test(cls)) continue;
         // solo il testo "proprio" dell'elemento più interno
         if (Array.from(n.children).some((c) => (c.textContent || '').trim() && isVisible(c) && !['B', 'STRONG', 'EM', 'SPAN', 'A'].includes(c.tagName))) continue;
         const t = (n.textContent || '').replace(/\s+/g, ' ').trim();
-        if (!sembraMessaggio(t) || norm(t) === etichetta) continue;
+        // l'etichetta del campo non è un errore (anche quando labelTextFor la restituisce ripetuta)
+        if (!sembraMessaggio(t) || norm(t) === etichetta || (etichetta && etichetta.split(' ').every((w) => norm(t).split(' ').includes(w)) && norm(t).length <= etichetta.length)) continue;
         const marcato = RX_CLASSE_ERRORE.test(cls) || n.getAttribute('role') === 'alert' || n.closest('[role="alert"], mat-error, .mat-error, .invalid-feedback, .error, .errors');
         const rosso = n.tagName !== 'LABEL' && testoRosso(n) && RX_PAROLE_ERRORE.test(norm(t));
         if (marcato || rosso) return t;
@@ -3613,7 +3680,7 @@
       if (!isVisible(n) || nostroElemento(n) || n.closest(SEL_CAMPO)) continue;
       const t = (n.innerText || n.textContent || '').replace(/\s+/g, ' ').trim();
       if (!sembraMessaggio(t)) continue;
-      const cls = String(n.className || '');
+      const cls = classiAttive(n.className, n);
       const marcato = /danger|error|errore|invalid/i.test(cls);
       if (!marcato && !RX_PAROLE_ERRORE.test(norm(t))) continue;   // un avviso qualunque ("Benvenuto!") non è un errore
       if (!out.includes(t)) out.push(t.length > 160 ? t.slice(0, 157) + '…' : t);
