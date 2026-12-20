@@ -1944,8 +1944,10 @@
     return commitSelect(el, found);
   }
 
-  const isPlaceholderOption = (o) => !o.value || o.value === '-1' || o.value === '0' && /selez|scegli|select|choose|-{2,}/i.test(o.textContent)
-    || /^(seleziona|scegli|select|choose|-+|\.\.\.|)$/i.test((o.textContent || '').trim()) || o.disabled;
+  // Testi segnaposto delle tendine: "Seleziona", "Scegli", "Sfoglia" (traduzione di "Browse"), "Select"…
+  const RX_SEGNAPOSTO = /selezion|scegli|choose|^select|sfoglia|^browse|^pick|^--/;
+  const isPlaceholderOption = (o) => !o.value || o.value === '-1' || o.value === '0' && /selez|scegli|select|choose|sfoglia|browse|-{2,}/i.test(o.textContent)
+    || /^(seleziona|scegli|select|choose|sfoglia|browse|-+|\.\.\.|)$/i.test((o.textContent || '').trim()) || o.disabled;
 
   /**
    * Un select è "vuoto" se non ha una voce vera scelta. Non basta guardare il valore: molti siti
@@ -2627,7 +2629,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.89'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.90'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   /** Oggetti comuni, senza accenti né apostrofi (alcuni siti li rifiutano), da 4 a 11 lettere. */
@@ -2918,7 +2920,7 @@
       const vociVere = (el) => Array.from(el.options || []).filter((o) => !isPlaceholderOption(o)).length;
       const segnaposto = (el) => {
         const t = norm(el.textContent || '');
-        return !t || /selezion|scegli|choose|^select|^--/.test(t);
+        return !t || RX_SEGNAPOSTO.test(t);
       };
       for (let giro = 0; giro < 2; giro++) {
         const vuoti = planFill(collectFields(), profile).filter((p) => {
@@ -2986,7 +2988,7 @@
         // Widget senza value (div di Material UI e simili): se il testo non è più il segnaposto è a posto
         if (!['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName)) {
           const testo = norm(el.textContent || '');
-          if (testo && !/selezion|scegli|choose|^select/.test(testo)) continue;
+          if (testo && !RX_SEGNAPOSTO.test(testo)) continue;
         }
         const d = plan.find((p) => p.d.el === el);
         // L'etichetta è quella letta al momento del piano: dopo un cambio di passo il campo può non esserci più
@@ -3047,7 +3049,7 @@
         : (el.tagName === 'SELECT' ? !selectVuoto(el) : !!String(el.value || '').trim());
       if (!pieno && !['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName)) {
         const testo = norm(el.textContent || '');
-        pieno = !!testo && !/selezion|scegli|choose|^select/.test(testo);
+        pieno = !!testo && !RX_SEGNAPOSTO.test(testo);
       }
       if (pieno) { try { el.style.outline = ''; el.style.outlineOffset = ''; } catch (_) {} }
       return !pieno;
@@ -3198,7 +3200,7 @@
       await sleep(DROPDOWN_WAIT);
       let opts = findDropdownOptions(el);
       if (!opts.length) { realClick(el); await sleep(DROPDOWN_WAIT); opts = findDropdownOptions(el); }
-      const pick = opts.find((o) => norm(o.textContent).length > 3 && !/selezion|scegli|choose|select/.test(norm(o.textContent)));
+      const pick = opts.find((o) => norm(o.textContent).length > 3 && !RX_SEGNAPOSTO.test(norm(o.textContent)) && !/select/.test(norm(o.textContent)));
       if (!pick) { fire(el, 'keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27 }); return ''; }
       const testo = (pick.textContent || '').trim();
       pick.scrollIntoView?.({ block: 'nearest' });
@@ -3244,7 +3246,7 @@
         } else if (isCustomSelectToggle(d.el) || !['INPUT', 'TEXTAREA'].includes(d.el.tagName)) {
           // Tendina custom (Material UI e simili): apre il menu e prende la prima voce valida
           const giaScelto = String(d.el.value || '').trim()
-            || (d.el.tagName !== 'INPUT' && !/selezion|scegli|choose|select/i.test(d.el.textContent || '') ? (d.el.textContent || '').trim() : '');
+            || (d.el.tagName !== 'INPUT' && !RX_SEGNAPOSTO.test(norm(d.el.textContent || '')) && !/select/i.test(d.el.textContent || '') ? (d.el.textContent || '').trim() : '');
           if (giaScelto) testiDomande.push(giaScelto.slice(0, 120));
           else {
             const scelta = await scegliPrimaVoce(d.el);
