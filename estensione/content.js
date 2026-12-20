@@ -3404,7 +3404,9 @@
     // Se il modulo è già aperto non si sceglie più niente: rifarlo rimanderebbe indietro
     // (BetFlag: la pagina classica contiene ancora la scritta "REGISTRAZIONE CLASSICA")
     const campiVisibili = Array.from(document.querySelectorAll('input:not([type=hidden]), select, textarea'))
-      .filter((e) => isVisible(e) && !/^(submit|button|image|reset)$/i.test(e.type || '') && !isLoginContext(e));
+      .filter((e) => isVisible(e) && !/^(submit|button|image|reset|radio|checkbox)$/i.test(e.type || '') && !isLoginContext(e));
+    // (pallini e caselle non contano: Sisal chiede "quale documento fotografare" con 3 pallini,
+    // e la via manuale "Continua qui" è proprio lì sotto)
     if (campiVisibili.length >= 3) return false;
 
     const testo = norm(((document.body && document.body.innerText) || '').slice(0, 4000));
