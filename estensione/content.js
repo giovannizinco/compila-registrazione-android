@@ -2668,7 +2668,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.92'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.93'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   /** Oggetti comuni, senza accenti né apostrofi (alcuni siti li rifiutano), da 4 a 11 lettere. */
@@ -3664,6 +3664,9 @@
         const t = (n.textContent || '').replace(/\s+/g, ' ').trim();
         // l'etichetta del campo non è un errore (anche quando labelTextFor la restituisce ripetuta)
         if (!sembraMessaggio(t) || norm(t) === etichetta || (etichetta && etichetta.split(' ').every((w) => norm(t).split(' ').includes(w)) && norm(t).length <= etichetta.length)) continue;
+        // Un'etichetta (o un titolo) colorata di rosso non è un messaggio: serve che dica qualcosa
+        // d'errore (Fastbet: label rossa "Codice Fiscale" sopra il vero «Il codice fiscale non è valido»)
+        if (/^(LABEL|LEGEND|H\d)$/.test(n.tagName) && !RX_PAROLE_ERRORE.test(norm(t))) continue;
         const marcato = RX_CLASSE_ERRORE.test(cls) || n.getAttribute('role') === 'alert' || n.closest('[role="alert"], mat-error, .mat-error, .invalid-feedback, .error, .errors');
         const rosso = n.tagName !== 'LABEL' && testoRosso(n) && RX_PAROLE_ERRORE.test(norm(t));
         if (marcato || rosso) return t;
