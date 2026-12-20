@@ -2418,10 +2418,19 @@
       let opts = [];
       const t0 = Date.now();
       await sleep(DROPDOWN_WAIT);
+      let riscritto = false;
       while (true) {
         opts = vociVere(findDropdownOptions(el));
         const tuttoQui = opts.some((o) => norm(o.textContent).startsWith(nc) || looseEquals(o.textContent, c));
         if (tuttoQui || (opts.length && Date.now() - t0 > 1500) || Date.now() - t0 > 6000) break;
+        // Nessuna voce dopo 2,5 s: l'elenco del sito arriva DOPO la digitazione (Betpassion ricarica
+        // le città quando si conferma lo stato) e non si aggiorna da solo. Si cancella e si riscrive una volta.
+        if (!riscritto && !opts.length && Date.now() - t0 > 2500) {
+          riscritto = true;
+          setTextValueNoBlur(el, '');
+          await sleep(400);
+          setTextValueNoBlur(el, c);
+        }
         await sleep(250);
       }
       if (opts.length) {
