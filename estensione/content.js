@@ -2272,6 +2272,8 @@
     const selectors = [
       '[role="listbox"] [role="option"]', '[role="option"]',
       '.autocomplete-item, .autocomplete__option, .suggestion, .suggestions li, .dropdown-item, .dropdown-menu li',
+      // Betpassion: .suggestion-box > .suggestion-box-option; altri: suggestion-item, autocomplete-option…
+      '.suggestion-box-option, .suggestion-item, .suggestions-item, .suggestion-option, .autocomplete-option, .autocomplete-suggestion, .typeahead-option, [class*="suggestion-box"] > div',
       '.select2-results__option, .ui-menu-item, .mat-option, .mat-mdc-option, .v-list-item, .MuiAutocomplete-option, .el-select-dropdown__item, .ant-select-item-option, .ng-option, .vs__dropdown-option, .choices__item--selectable, .ts-dropdown .option, .tt-suggestion, .pac-item'
     ];
     // Se aria-controls / aria-owns punta a un listbox, usalo per primo
@@ -2815,7 +2817,14 @@
     REPORT.indirizzo = location.href.slice(0, 120);
     REPORT.compilati = []; REPORT.nonRiusciti = []; REPORT.nonRiconosciuti = []; REPORT.note = [];
     try { await chiudiBannerCookie(); } catch (e) { segnala('banner cookie', e); }
-    try { await scegliMetodoClassico(); } catch (e) { segnala('scelta metodo', e); }
+    // Una scelta può portare a un'altra (Sisal: «Registrati» → pagina della foto del documento →
+    // «Preferisci inserire tu i dati? Continua qui»): si ricontrolla la pagina nuova, max 3 volte
+    for (let giro = 0; giro < 3; giro++) {
+      let scelto = false;
+      try { scelto = await scegliMetodoClassico(); } catch (e) { segnala('scelta metodo', e); }
+      if (!scelto) break;
+      await sleep(600);
+    }
     try { await avviaRegistrazione(); } catch (e) { segnala('apertura modulo', e); }
     // Credenziali per questo sito (generate solo se la pagina ha davvero campi username/password)
     profile.__creds = await getCredentials(profile);
@@ -3543,6 +3552,12 @@
      - in pagina contano gli avvisi veri (alert, toast, popup), non il testo qualunque: niente
        ricerche di parole su tutta la pagina, che fermavano il motore su banner e testi fissi. */
   const RX_CLASSE_ERRORE = /(^|[\s_-])(error|errors|errore|errori|invalid|is-invalid|has-error|danger|invalid-feedback|field-error|form-error|error-message|errormessage|error-msg|msg-error|mat-error|mat-mdc-form-field-error|validation-message|text-danger|alert-danger|alert-error|toast-error|notification-error|is-danger)([\s_-]|$)/i;
+  /**
+   * Classi davvero attive: via le varianti condizionali di Tailwind ("group-data-[ui-state=error]:text-…",
+   * "peer-invalid:…", "aria-[invalid]:…"), che contengono "error"/"invalid" anche senza nessun errore
+   * (Snai, Sisal: le etichette dei campi risultavano errori).
+   */
+  const classiAttive = (cls) => String(cls || '').split(/\s+/).filter((c) => c && !c.includes(':') && !c.includes('[')).join(' ');
   const RX_NON_MESSAGGIO = /(^|[\s_-])(icon|ico|svg|line|ri|fa|material-icons|mdi)([\s_-]|$)|^ri-|^fa-|^mdi-/i;
   const RX_PAROLE_ERRORE = /\b(errore|errato|errata|non valid[oa]|non e valid[oa]|non corretto|non corrisponde|non consentit|obbligatori|richiest[oa]|inserisci|inserire|compila|seleziona|gia (registrat|in uso|present|associat|utilizzat|esistent)|impossibile|non e possibile|riprova|scadut|troppo (corto|lungo|breve)|almeno \d+|minimo \d+|massimo \d+|formato|invalid|required|already|wrong|failed|must|cannot)\b/;
   const SEL_CAMPO = '.form-group, .form-field, .form-item, .form-row, .field, .input-wrapper, .input-group, mat-form-field, .mat-form-field, .mat-mdc-form-field, .fh-text-input, .dynamic-form-control, [class*="form-control-wrapper" i]';
@@ -3574,7 +3589,7 @@
         const n = doc.getElementById(id);
         if (!n || !isVisible(n) || nostroElemento(n)) continue;
         const t = (n.textContent || '').trim();
-        const cls = String(n.className || '');
+        const cls = classiAttive(n.className);
         if (sembraMessaggio(t) && (RX_CLASSE_ERRORE.test(cls) || n.getAttribute('role') === 'alert' || testoRosso(n)
           || (el.getAttribute('aria-invalid') === 'true' && RX_PAROLE_ERRORE.test(norm(t))))) return t;
       }
@@ -3591,12 +3606,13 @@
       for (const n of box.querySelectorAll('*')) {
         if (n === el || n.contains(el) || n.querySelector('input, select, textarea') || nostroElemento(n)) continue;
         if (!isVisible(n)) continue;
-        const cls = String(n.className && n.className.baseVal !== undefined ? n.className.baseVal : n.className || '');
+        const cls = classiAttive(n.className && n.className.baseVal !== undefined ? n.className.baseVal : n.className || '');
         if (['I', 'SVG', 'PATH', 'USE', 'IMG'].includes(n.tagName.toUpperCase()) || RX_NON_MESSAGGIO.test(cls)) continue;
         // solo il testo "proprio" dell'elemento più interno
         if (Array.from(n.children).some((c) => (c.textContent || '').trim() && isVisible(c) && !['B', 'STRONG', 'EM', 'SPAN', 'A'].includes(c.tagName))) continue;
         const t = (n.textContent || '').replace(/\s+/g, ' ').trim();
-        if (!sembraMessaggio(t) || norm(t) === etichetta) continue;
+        // l'etichetta del campo non è un errore (anche quando labelTextFor la restituisce ripetuta)
+        if (!sembraMessaggio(t) || norm(t) === etichetta || (etichetta && etichetta.split(' ').every((w) => norm(t).split(' ').includes(w)) && norm(t).length <= etichetta.length)) continue;
         const marcato = RX_CLASSE_ERRORE.test(cls) || n.getAttribute('role') === 'alert' || n.closest('[role="alert"], mat-error, .mat-error, .invalid-feedback, .error, .errors');
         const rosso = n.tagName !== 'LABEL' && testoRosso(n) && RX_PAROLE_ERRORE.test(norm(t));
         if (marcato || rosso) return t;
@@ -3613,7 +3629,7 @@
       if (!isVisible(n) || nostroElemento(n) || n.closest(SEL_CAMPO)) continue;
       const t = (n.innerText || n.textContent || '').replace(/\s+/g, ' ').trim();
       if (!sembraMessaggio(t)) continue;
-      const cls = String(n.className || '');
+      const cls = classiAttive(n.className);
       const marcato = /danger|error|errore|invalid/i.test(cls);
       if (!marcato && !RX_PAROLE_ERRORE.test(norm(t))) continue;   // un avviso qualunque ("Benvenuto!") non è un errore
       if (!out.includes(t)) out.push(t.length > 160 ? t.slice(0, 157) + '…' : t);
