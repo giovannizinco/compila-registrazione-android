@@ -1064,7 +1064,10 @@
           anonimo((labelTextFor(el) || el.getAttribute('aria-label') || el.placeholder || '').slice(0, 60)),
           anonimo(`${el.name || ''}#${el.id || ''}`.slice(0, 60)),
           (el.type === 'checkbox' || el.type === 'radio') ? (el.checked ? 'spuntato' : 'no') : (String(el.value || '').trim() ? 'pieno' : 'vuoto'),
-          errore ? anonimo(errore.slice(0, 100)) : ''
+          // Che dato ci ha messo il motore (solo il nome del dato, mai il valore)
+          (() => { const r = RIEMPITI.get(el); return r && r.def ? '→' + r.def.key : '→?'; })(),
+          el.placeholder ? 'ph:' + anonimo(el.placeholder.slice(0, 40)) : '',
+          errore ? 'err:' + anonimo(errore.slice(0, 100)) : ''
         ].filter(Boolean).join(' | ');
       });
     } catch (e) { return ['struttura non disponibile: ' + (e.message || e)]; }
@@ -2739,7 +2742,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.99'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.100'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   /** Oggetti comuni, senza accenti né apostrofi (alcuni siti li rifiutano), da 4 a 11 lettere. */
