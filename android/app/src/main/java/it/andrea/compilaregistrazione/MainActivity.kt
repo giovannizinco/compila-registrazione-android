@@ -243,12 +243,39 @@ class MainActivity : AppCompatActivity() {
             riga.addView(chiudi, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             lista.addView(riga)
         }
+        if (schede.size > 1) {
+            val tieni = Button(this).apply {
+                text = "Tieni solo la scheda attuale"
+                isAllCaps = false
+                setOnClickListener { chiudiTutte(tieniAttiva = true); dialogo?.dismiss() }
+            }
+            lista.addView(tieni, 0, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
         dialogo = AlertDialog.Builder(this)
             .setTitle("Schede aperte: ${schede.size}")
             .setView(ScrollView(this).apply { addView(lista) })
             .setPositiveButton("＋ Nuova scheda") { _, _ -> nuovaScheda() }
-            .setNegativeButton("Chiudi elenco", null)
+            .setNeutralButton("Chiudi tutte") { _, _ -> chiudiTutte(tieniAttiva = false) }
+            .setNegativeButton("Annulla", null)
             .show()
+    }
+
+    /**
+     * Chiude le schede e libera la loro memoria (utile prima di caricare i documenti su telefoni
+     * con poca RAM). Con tieniAttiva resta aperta solo quella in uso, altrimenti si riparte da zero.
+     */
+    private fun chiudiTutte(tieniAttiva: Boolean) {
+        val resta = if (tieniAttiva) schede.getOrNull(attiva) else null
+        schede.filter { it !== resta }.forEach { w ->
+            contenitore.removeView(w)
+            apertaDa.remove(w)
+            try { w.stopLoading(); w.loadUrl("about:blank"); w.destroy() } catch (e: Exception) {}
+        }
+        schede.retainAll { it === resta }
+        apertaDa.clear()
+        if (schede.isEmpty()) creaScheda().loadUrl(homePage)
+        mostra(0)
+        Toast.makeText(this, if (tieniAttiva) "Chiuse le altre schede" else "Chiuse tutte le schede", Toast.LENGTH_SHORT).show()
     }
 
     /* ------------------------------------------------------------------ */
