@@ -51,6 +51,16 @@ class MainActivity : AppCompatActivity() {
     private var attiva = 0
     /** Scheda → scheda che l'ha aperta (Indietro sulla nuova scheda torna lì, come Chrome). */
     private val apertaDa = mutableMapOf<WebView, WebView>()
+    /**
+     * Schede addormentate (come Chrome): la pagina è stata scaricata per liberare memoria e resta
+     * solo l'indirizzo; si ricarica quando ci torni. Nell'app tutte le schede vivono nello stesso
+     * processo: con 9 siti aperti, la pagina dei documenti faceva chiudere tutto per memoria.
+     */
+    private val addormentate = mutableMapOf<WebView, String>()
+    private val titoliAddormentate = mutableMapOf<WebView, String>()
+    private val usate = mutableListOf<WebView>()   // dalla più recente
+    private val MAX_VIVE = 2                         // la scheda attiva + quella usata prima
+    private fun urlDi(w: WebView): String? = addormentate[w] ?: w.url
 
     /** La scheda attiva: tutto il resto dell'app (Compila, Importa…) lavora su questa. */
     private val web: WebView get() = schede[attiva]
@@ -134,12 +144,15 @@ class MainActivity : AppCompatActivity() {
     private fun ripristinaSchede(stato: Bundle?) {
         val n = stato?.getInt("schede", 0) ?: 0
         if (n > 0) {
+            val att = stato!!.getInt("attiva", 0).coerceIn(0, n - 1)
             for (i in 0 until n) {
                 val w = creaScheda()
-                val b = stato!!.getBundle("scheda_$i")
-                if (b == null || w.restoreState(b) == null) w.loadUrl(stato.getString("url_$i") ?: homePage)
+                val url = stato.getString("url_$i") ?: homePage
+                if (i != att) { addormentate[w] = url; continue }   // le altre si caricano quando le apri
+                val b = stato.getBundle("scheda_$i")
+                if (b == null || w.restoreState(b) == null) w.loadUrl(url)
             }
-            mostra(stato!!.getInt("attiva", 0).coerceIn(0, schede.size - 1))
+            mostra(att)
             return
         }
         val salvate = try { JSONArray(prefs.getString("schedeUrl", "[]")) } catch (e: Exception) { JSONArray() }
@@ -149,14 +162,15 @@ class MainActivity : AppCompatActivity() {
             creaScheda().loadUrl(ultimo ?: homePage)
             mostra(0)
         } else {
-            indirizzi.forEach { creaScheda().loadUrl(it) }
+            // si carica solo la scheda che stavi usando: le altre dormono finché non le apri
+            indirizzi.forEach { addormentate[creaScheda()] = it }
             mostra(prefs.getInt("schedaAttiva", 0).coerceIn(0, schede.size - 1))
         }
     }
 
     private fun salvaSchede() {
         val arr = JSONArray()
-        schede.forEach { w -> (w.url ?: w.originalUrl)?.takeIf { it.startsWith("http") }?.let { arr.put(it) } }
+        schede.forEach { w -> (urlDi(w) ?: w.originalUrl)?.takeIf { it.startsWith("http") }?.let { arr.put(it) } }
         prefs.edit()
             .putString("schedeUrl", arr.toString())
             .putInt("schedaAttiva", attiva)
@@ -178,6 +192,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun mostra(indice: Int) {
         attiva = indice.coerceIn(0, schede.size - 1)
+        val ora = schede[attiva]
+        addormentate.remove(ora)?.let { url -> titoliAddormentate.remove(ora); ora.loadUrl(url) }   // si risveglia
+        usate.remove(ora); usate.add(0, ora)
+        usate.retainAll { it in schede }
+        // oltre le schede più recenti, le altre si addormentano e liberano memoria
+        schede.filter { it !== ora && it !in addormentate && usate.indexOf(it).let { u -> u < 0 || u >= MAX_VIVE } }
+            .forEach { addormenta(it) }
         schede.forEachIndexed { i, w ->
             w.visibility = if (i == attiva) View.VISIBLE else View.GONE
             if (i == attiva) w.onResume() else w.onPause()
@@ -188,6 +209,28 @@ class MainActivity : AppCompatActivity() {
         salvaSchede()
     }
 
+    /** Scarica la pagina di una scheda in secondo piano, tenendo indirizzo e titolo. */
+    private fun addormenta(w: WebView) {
+        val i = schede.indexOf(w)
+        if (i < 0 || i == attiva || w in addormentate) return
+        val url = w.url?.takeIf { it.startsWith("http") } ?: return
+        val nuova = WebView(this)
+        configura(nuova)
+        nuova.visibility = View.GONE
+        val pos = contenitore.indexOfChild(w)
+        contenitore.removeView(w)
+        contenitore.addView(nuova, if (pos >= 0) pos else contenitore.childCount,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        schede[i] = nuova
+        apertaDa[w]?.let { apertaDa[nuova] = it }
+        apertaDa.remove(w)
+        apertaDa.entries.forEach { if (it.value === w) it.setValue(nuova) }
+        usate.remove(w)
+        titoliAddormentate[nuova] = w.title ?: ""
+        addormentate[nuova] = url
+        try { w.stopLoading(); w.destroy() } catch (e: Exception) {}
+    }
+
     private fun chiudiScheda(w: WebView) {
         val i = schede.indexOf(w)
         if (i < 0) return
@@ -195,6 +238,7 @@ class MainActivity : AppCompatActivity() {
         schede.removeAt(i)
         apertaDa.remove(w)
         apertaDa.entries.removeAll { it.value == w }
+        addormentate.remove(w); titoliAddormentate.remove(w); usate.remove(w)
         contenitore.removeView(w)
         w.stopLoading(); w.destroy()
         if (schede.isEmpty()) { creaScheda().loadUrl(homePage); mostra(0); return }
@@ -227,8 +271,9 @@ class MainActivity : AppCompatActivity() {
                 if (i == attiva) setBackgroundColor(0xFFE0E7FF.toInt())
             }
             val testo = TextView(this).apply {
-                val titolo = w.title?.takeIf { it.isNotBlank() } ?: "Nuova scheda"
-                val host = w.url?.let { Uri.parse(it).host } ?: ""
+                val dorme = w in addormentate
+                val titolo = (if (dorme) titoliAddormentate[w] else w.title)?.takeIf { it.isNotBlank() } ?: "Nuova scheda"
+                val host = (urlDi(w)?.let { Uri.parse(it).host } ?: "") + if (dorme) "  · in pausa" else ""
                 text = "$titolo\n$host"
                 textSize = 14f
                 maxLines = 2
@@ -273,6 +318,7 @@ class MainActivity : AppCompatActivity() {
         }
         schede.retainAll { it === resta }
         apertaDa.clear()
+        addormentate.keys.retainAll { it === resta }; titoliAddormentate.keys.retainAll { it === resta }; usate.retainAll { it === resta }
         if (schede.isEmpty()) creaScheda().loadUrl(homePage)
         mostra(0)
         Toast.makeText(this, if (tieniAttiva) "Chiuse le altre schede" else "Chiuse tutte le schede", Toast.LENGTH_SHORT).show()
@@ -346,16 +392,41 @@ class MainActivity : AppCompatActivity() {
             // Il motore della pagina si è chiuso (memoria): invece di far chiudere l'app si ricarica
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                 val crash = detail.didCrash()
-                val url = view.url
-                Diagnostica.aggiungi(this@MainActivity,
-                    (if (crash) "la pagina è andata in crash" else "Android ha chiuso la pagina (memoria)") +
-                        " su ${android.net.Uri.parse(url ?: "").host} · fase: ${JsBridge.ultimaFase}")
-                JsBridge.segnalaCrash(this@MainActivity, url, crash, detail.rendererPriorityAtExit(), schede.size)
-                Toast.makeText(this@MainActivity,
-                    if (crash) "⚠ La pagina si è bloccata ed è stata ricaricata (segnalazione inviata)"
-                    else "⚠ Il telefono ha poca memoria: la pagina è stata ricaricata. Chiudi le schede e le app che non usi",
-                    Toast.LENGTH_LONG).show()
                 val i = schede.indexOf(view)
+                val url = addormentate[view] ?: view.url
+                // Avviso e segnalazione una volta sola, per la scheda che stai usando (il processo è
+                // unico: prima arrivavano 9 avvisi e 9 segnalazioni per lo stesso evento)
+                if (i == attiva || i < 0) {
+                    Diagnostica.aggiungi(this@MainActivity,
+                        (if (crash) "la pagina è andata in crash" else "Android ha chiuso la pagina (memoria)") +
+                            " su ${android.net.Uri.parse(url ?: "").host} · fase: ${JsBridge.ultimaFase} · schede: ${schede.size}, attive: ${schede.size - addormentate.size}")
+                    JsBridge.segnalaCrash(this@MainActivity, url, crash, detail.rendererPriorityAtExit(), schede.size)
+                    Toast.makeText(this@MainActivity,
+                        if (crash) "⚠ La pagina si è bloccata ed è stata ricaricata (segnalazione inviata)"
+                        else "⚠ Il telefono ha poca memoria: la pagina è stata ricaricata. Le altre schede sono in pausa",
+                        Toast.LENGTH_LONG).show()
+                }
+                // Schede in secondo piano: si addormentano (si ricaricano quando le apri), invece di
+                // ricaricarle tutte insieme, che faceva richiudere subito tutto per memoria
+                if (i >= 0 && i != attiva && url != null && url.startsWith("http")) {
+                    val nuova = WebView(this@MainActivity)
+                    configura(nuova)
+                    nuova.visibility = View.GONE
+                    val pos = contenitore.indexOfChild(view)
+                    contenitore.removeView(view)
+                    contenitore.addView(nuova, if (pos >= 0) pos else contenitore.childCount,
+                        FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                    schede[i] = nuova
+                    apertaDa[view]?.let { apertaDa[nuova] = it }
+                    apertaDa.remove(view)
+                    apertaDa.entries.forEach { if (it.value === view) it.setValue(nuova) }
+                    usate.remove(view)
+                    titoliAddormentate[nuova] = titoliAddormentate.remove(view) ?: view.title ?: ""
+                    addormentate.remove(view)
+                    addormentate[nuova] = url
+                    view.destroy()
+                    return true
+                }
                 if (i >= 0) {
                     val nuova = WebView(this@MainActivity)
                     configura(nuova)
@@ -629,7 +700,7 @@ class MainActivity : AppCompatActivity() {
             val b = Bundle()
             w.saveState(b)
             outState.putBundle("scheda_$i", b)
-            outState.putString("url_$i", w.url)
+            outState.putString("url_$i", urlDi(w))
         }
     }
 
