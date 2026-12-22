@@ -1689,8 +1689,10 @@
   function assignFiles(input, files) {
     const dt = new DataTransfer();
     files.forEach((f) => dt.items.add(f));
+    let assegnati = false;
     try {
       input.files = dt.files;
+      assegnati = !!(input.files && input.files.length);
     } catch (_) {
       // Alcuni browser non permettono l'assegnazione diretta: si prova solo con il drop
     }
@@ -1698,11 +1700,14 @@
     fire(input, 'input');
     fire(input, 'change');
     fire(input, 'blur');
+    input.__crCaricato = true;
 
-    // Molti siti moderni non ascoltano l'input ma l'area "trascina qui il file":
-    // le mandiamo lo stesso evento di rilascio che manderebbe il trascinamento vero.
+    // Molti siti moderni non ascoltano l'input ma l'area "trascina qui il file": solo per quelle
+    // (vera zona di rilascio) si manda anche il rilascio. Mai sull'intero modulo o su una label:
+    // il sito elaborerebbe la stessa foto due volte (sul telefono, memoria esaurita).
     let dropConsegnato = false;
-    const zona = input.closest('[class*="drop" i], [class*="dropzone" i], [data-testid*="drop" i], label, form') || input.parentElement;
+    const zona = input.closest('[class*="dropzone" i], [class*="drop-zone" i], [class*="drop-area" i], [class*="droparea" i], [data-testid*="drop" i], [class*="upload-area" i], [class*="uploader" i]')
+      || (!assegnati ? input.parentElement : null);
     if (zona) {
       for (const tipo of ['dragenter', 'dragover', 'drop']) {
         try {
@@ -1786,12 +1791,15 @@
     if (!collectFileInputs().length) await apriCaricamento();
 
     const inputs = collectFileInputs().filter((el) => {
+      // Già caricato (da noi o a mano): non si ricarica a ogni passo/compilazione. Ogni nuovo caricamento
+      // fa rielaborare le foto al sito (anteprime, compressione) e sul telefono esaurisce la memoria.
+      if (el.__crCaricato || (el.files && el.files.length)) return false;
       const accept = norm(el.getAttribute('accept') || '');
       if (accept && !/image|jpg|jpeg|png|gif|pdf|\*/.test(accept)) return false;
       // Se il sito accetta solo immagini e il documento salvato è un PDF (o viceversa), inutile provarci
       const soloImg = accept && /image|jpg|jpeg|png/.test(accept) && !/pdf|\*/.test(accept);
       const soloPdf = accept && /pdf/.test(accept) && !/image|jpg|jpeg|png|\*/.test(accept);
-      const tipi = [docs.fronte, docs.retro].filter(Boolean).map((d) => d.type || '');
+      const tipi = [fronte, retro].filter(Boolean).map((f) => f.type || '');
       if (soloImg && tipi.length && !tipi.some((t) => t.startsWith('image/'))) return false;
       if (soloPdf && tipi.length && !tipi.some((t) => t === 'application/pdf')) return false;
       // Esclude upload palesemente di altro tipo (avatar, foto profilo, CV...)
@@ -1799,6 +1807,7 @@
       return !/\b(avatar|profilo|profile|cv|curriculum|logo|foto profilo|selfie)\b/.test(ctx);
     });
     if (!inputs.length) {
+      if (collectFileInputs().some((el) => el.__crCaricato || (el.files && el.files.length))) return 0;   // già fatto
       const tutti = collectFileInputs().length;
       if (tutti) REPORT.note.push(`${tutti} campi file presenti ma nessuno adatto (formato non accettato o campo di altro tipo)`);
       return 0;
@@ -2702,7 +2711,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.96'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.97'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   /** Oggetti comuni, senza accenti né apostrofi (alcuni siti li rifiutano), da 4 a 11 lettere. */
