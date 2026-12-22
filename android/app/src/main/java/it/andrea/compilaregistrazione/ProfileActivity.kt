@@ -23,6 +23,7 @@ class ProfileActivity : AppCompatActivity() {
     @Suppress("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashLog.installa(this)
         web = WebView(this)
         setContentView(web)
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
