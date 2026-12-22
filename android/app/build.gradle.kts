@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "it.andrea.compilaregistrazione"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "it.andrea.compilaregistrazione"
@@ -48,6 +48,6 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.webkit:webkit:1.11.0")
-    // Motore Firefox, scelto nel Profilo in alternativa alla WebView (ultima versione stabile)
-    implementation("org.mozilla.geckoview:geckoview:+")
+    // Motore Firefox, scelto nel Profilo in alternativa alla WebView (serie 140: le più recenti chiedono compileSdk 37 e AGP 9)
+    implementation("org.mozilla.geckoview:geckoview:140.+")
 }
