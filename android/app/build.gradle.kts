@@ -41,6 +41,9 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    // Librerie native (GeckoView) compresse dentro l'APK: senza, l'APK passa i 170 MB e GitHub
+    // non accetta file oltre i 100 MB. Android le estrae all'installazione.
+    packaging { jniLibs { useLegacyPackaging = true } }
 }
 
 dependencies {
