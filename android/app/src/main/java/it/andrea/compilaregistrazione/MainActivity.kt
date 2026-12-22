@@ -562,69 +562,7 @@ class MainActivity : AppCompatActivity() {
      * l'invio con net::ERR_UPLOAD_FILE_CHANGED (Casinò di Venezia) o resta appesa (Bgame).
      * Chrome non ha il problema; qui si fa una copia nell'app e si invia quella, che non cambia.
      */
-    private fun copiaStabile(sorgente: Uri): Uri? = try {
-        val cartella = java.io.File(cacheDir, "caricamenti").apply { mkdirs() }
-        // le copie di più di un giorno non servono più
-        cartella.listFiles()?.forEach { if (System.currentTimeMillis() - it.lastModified() > 86_400_000L) it.delete() }
-        var nome = "documento"
-        contentResolver.query(sorgente, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-            if (c.moveToFirst()) c.getString(0)?.let { nome = it }
-        }
-        nome = nome.replace(Regex("[^A-Za-z0-9._ ()-]"), "_").ifBlank { "documento" }
-        val dest = java.io.File(java.io.File(cartella, System.currentTimeMillis().toString()).apply { mkdirs() }, nome)
-        contentResolver.openInputStream(sorgente)?.use { input -> dest.outputStream().use { input.copyTo(it) } }
-            ?: throw IllegalStateException("file non leggibile")
-        val finale = rimpicciolisciFoto(dest) ?: dest
-        androidx.core.content.FileProvider.getUriForFile(this, "$packageName.caricamenti", finale)
-    } catch (e: Exception) {
-        Diagnostica.aggiungi(this, "copia del file da caricare non riuscita: ${e.message}")
-        null
-    }
-
-    /**
-     * Foto della fotocamera (4000×3000, 10 MB): il sito la rielabora dentro la pagina e sul telefono
-     * la pagina si chiude per memoria. Si consegna una copia JPEG con il lato lungo di 2000 px,
-     * ancora perfettamente leggibile. PDF, file piccoli e immagini già piccole restano com'erano.
-     */
-    private fun rimpicciolisciFoto(file: java.io.File): java.io.File? = try {
-        val nomeMin = file.name.lowercase()
-        val immagine = nomeMin.endsWith(".jpg") || nomeMin.endsWith(".jpeg") || nomeMin.endsWith(".png") ||
-            nomeMin.endsWith(".heic") || nomeMin.endsWith(".heif") || nomeMin.endsWith(".webp")
-        if (!immagine || file.length() < 1_500_000L) null else {
-            val misure = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            android.graphics.BitmapFactory.decodeFile(file.path, misure)
-            val lato = maxOf(misure.outWidth, misure.outHeight)
-            if (lato <= 0 || lato <= 2000) null else {
-                // decodifica già ridotta (potenze di 2), poi ridimensionamento fine
-                var campione = 1
-                while (lato / (campione * 2) >= 2000) campione *= 2
-                val opz = android.graphics.BitmapFactory.Options().apply { inSampleSize = campione }
-                val bmp0 = android.graphics.BitmapFactory.decodeFile(file.path, opz) ?: throw IllegalStateException("immagine non leggibile")
-                // rotazione EXIF (le foto del telefono spesso sono "di lato")
-                val gradi = try {
-                    when (android.media.ExifInterface(file.path).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)) {
-                        android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                        android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                        android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                        else -> 0f
-                    }
-                } catch (e: Exception) { 0f }
-                val scala = 2000f / maxOf(bmp0.width, bmp0.height)
-                val m = android.graphics.Matrix().apply { if (scala < 1f) postScale(scala, scala); if (gradi != 0f) postRotate(gradi) }
-                val bmp = android.graphics.Bitmap.createBitmap(bmp0, 0, 0, bmp0.width, bmp0.height, m, true)
-                if (bmp !== bmp0) bmp0.recycle()
-                val out = java.io.File(file.parentFile, file.nameWithoutExtension + ".jpg")
-                out.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, it) }
-                bmp.recycle()
-                if (out != file) file.delete()
-                Diagnostica.aggiungi(this, "foto rimpicciolita prima del caricamento: lato $lato → 2000 px")
-                out
-            }
-        }
-    } catch (e: Throwable) {
-        Diagnostica.aggiungi(this, "foto non rimpicciolita: ${e.message}")
-        null
-    }
+    private fun copiaStabile(sorgente: Uri): Uri? = FotoUtil.copiaStabile(this, sorgente)
 
     private fun asset(name: String): String = try {
         assets.open(name).bufferedReader().use { it.readText() }

@@ -42,6 +42,17 @@ class ProfileActivity : AppCompatActivity() {
         }
 
         web.webViewClient = object : WebViewClient() {
+            // Pagina chiusa da Android per memoria: senza questo si chiudeva tutta l'app
+            override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                Diagnostica.aggiungi(this@ProfileActivity, "Profilo: pagina chiusa da Android (crash=${detail.didCrash()})")
+                JsBridge.segnalaCrash(this@ProfileActivity, "profilo", detail.didCrash(), detail.rendererPriorityAtExit(), 1)
+                android.widget.Toast.makeText(this@ProfileActivity, "⚠ Poca memoria: ho riaperto il Profilo. Riprova con la foto.", android.widget.Toast.LENGTH_LONG).show()
+                (web.parent as? android.view.ViewGroup)?.removeView(web)
+                web.destroy()
+                recreate()
+                return true
+            }
+
             override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
                 view.evaluateJavascript(asset("shim.js"), null) // prima di popup.js
             }
@@ -100,10 +111,16 @@ class ProfileActivity : AppCompatActivity() {
         if (requestCode == fileChooserCode) {
             val cb = filePathCallback ?: return
             filePathCallback = null
-            cb.onReceiveValue(
-                if (resultCode == Activity.RESULT_OK) WebChromeClient.FileChooserParams.parseResult(resultCode, data)
-                else null
-            )
+            val scelti = if (resultCode == Activity.RESULT_OK)
+                WebChromeClient.FileChooserParams.parseResult(resultCode, data) ?: data?.data?.let { arrayOf(it) }
+            else null
+            if (scelti.isNullOrEmpty()) { cb.onReceiveValue(null); return }
+            // Foto della fotocamera (12+ megapixel): rimpicciolita qui, prima che la pagina la apra.
+            // Prima la pagina del Profilo la decodificava intera e Android chiudeva l'app per memoria.
+            Thread {
+                val pronti = scelti.map { FotoUtil.copiaStabile(this, it, 1600) ?: it }.toTypedArray()
+                runOnUiThread { cb.onReceiveValue(pronti) }
+            }.start()
             return
         }
         super.onActivityResult(requestCode, resultCode, data)
