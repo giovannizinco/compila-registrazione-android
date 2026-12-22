@@ -11,8 +11,8 @@ android {
         applicationId = "it.andrea.compilaregistrazione"
         minSdk = 26
         targetSdk = 34
-        versionCode = 11996
-        versionName = "1.9.95"
+        versionCode = 11997
+        versionName = "1.9.96"
     }
 
     // Su GitHub (compilazione automatica) la chiave del Mac arriva da CR_KEYSTORE: così l'APK ha

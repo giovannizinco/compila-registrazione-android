@@ -136,21 +136,69 @@ class JsBridge(private val ctx: Context) {
 
     /** Segnalazione anonima degli errori: POST al Modulo Google (solo quell'indirizzo), in background. */
     @JavascriptInterface
-    fun inviaSegnalazione(url: String, dati: String) {
-        if (!Regex("^https://docs\\.google\\.com/forms/d/e/[\\w-]+/formResponse$").matches(url)) return
-        Thread {
+    fun inviaSegnalazione(url: String, dati: String) = invia(ctx, url, dati)
+
+    /** Ultima cosa che il motore stava facendo (solo il nome del passo/campo, mai valori). */
+    @JavascriptInterface
+    fun fase(testo: String) {
+        ultimaFase = testo.take(160)
+        faseQuando = System.currentTimeMillis()
+    }
+
+    companion object {
+        const val MODULO = "https://docs.google.com/forms/d/e/1FAIpQLSfx9i6lONH9fx8qt038QzgxjsN5A6qmFDHGlWaAsGiQcV5T4g/formResponse"
+        const val CAMPO = "entry.1781565148"
+        @Volatile var ultimaFase: String = ""
+        @Volatile var faseQuando: Long = 0L
+
+        fun invia(ctx: Context, url: String, dati: String) {
+            if (!Regex("^https://docs\\.google\\.com/forms/d/e/[\\w-]+/formResponse$").matches(url)) return
+            Thread {
+                try {
+                    val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                    c.requestMethod = "POST"
+                    c.doOutput = true
+                    c.connectTimeout = 10000
+                    c.readTimeout = 10000
+                    c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
+                    c.outputStream.use { it.write(dati.toByteArray(Charsets.UTF_8)) }
+                    c.responseCode
+                    c.disconnect()
+                } catch (e: Exception) { Diagnostica.aggiungi(ctx, "segnalazione non inviata: ${e.message}") }
+            }.start()
+        }
+
+        /**
+         * La pagina si è chiusa (crash o chiusura per memoria): segnalazione anonima con sito,
+         * motivo, memoria del telefono, schede aperte e ultima fase del motore. Rispetta la
+         * casella "Invia segnalazioni" del Profilo.
+         */
+        fun segnalaCrash(ctx: Context, url: String?, crash: Boolean, priorita: Int, schede: Int) {
             try {
-                val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-                c.requestMethod = "POST"
-                c.doOutput = true
-                c.connectTimeout = 10000
-                c.readTimeout = 10000
-                c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
-                c.outputStream.use { it.write(dati.toByteArray(Charsets.UTF_8)) }
-                c.responseCode
-                c.disconnect()
-            } catch (e: Exception) { Diagnostica.aggiungi(ctx, "segnalazione non inviata: ${e.message}") }
-        }.start()
+                val prof = org.json.JSONObject(Store.readKeys(ctx, "[\"autofillProfile\"]")).optJSONObject("autofillProfile")
+                if (prof != null && prof.has("segnalazioni") && !prof.optBoolean("segnalazioni", true)) return
+                val u = android.net.Uri.parse(url ?: "")
+                val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+                val mi = android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+                val versione = try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "" } catch (e: Exception) { "" }
+                val j = org.json.JSONObject()
+                    .put("v", versione)
+                    .put("dove", "app")
+                    .put("quando", java.time.Instant.now().toString())
+                    .put("tipo", if (crash) "pagina in crash" else "pagina chiusa da Android (memoria)")
+                    .put("pagina", (u.host ?: "") + (u.path ?: ""))
+                    .put("riepilogo", "ultima fase: " + ultimaFase.ifBlank { "nessuna (motore fermo)" } +
+                        if (faseQuando > 0) " · ${(System.currentTimeMillis() - faseQuando) / 1000}s prima" else "")
+                    .put("priorita", priorita)
+                    .put("schede", schede)
+                    .put("memoriaLiberaMB", mi.availMem / 1048576)
+                    .put("memoriaTotaleMB", mi.totalMem / 1048576)
+                    .put("memoriaBassa", mi.lowMemory)
+                    .put("telefono", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL + " · Android " + android.os.Build.VERSION.RELEASE)
+                    .put("webview", try { android.webkit.WebView.getCurrentWebViewPackage()?.versionName ?: "" } catch (e: Exception) { "" })
+                invia(ctx, MODULO, CAMPO + "=" + java.net.URLEncoder.encode(j.toString(1), "UTF-8"))
+            } catch (e: Exception) { Diagnostica.aggiungi(ctx, "segnalazione crash non inviata: ${e.message}") }
+        }
     }
 
     /** Copia negli appunti di Android (nella WebView del Profilo la copia "web" può essere bloccata). */

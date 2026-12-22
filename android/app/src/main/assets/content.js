@@ -1776,7 +1776,9 @@
   async function uploadDocuments() {
     // Niente campo file e niente pulsante "Carica documento": le foto non si toccano nemmeno
     if (!collectFileInputs().length && !pulsanteCaricaDocumento()) return 0;
+    fase('caricamento foto del documento');
     const { fronte, retro } = await fotoDocumento();
+    fase(`foto pronte (${Math.round(((fronte && fronte.size) || 0) / 1024)} KB + ${Math.round(((retro && retro.size) || 0) / 1024)} KB)`);
     if (!fronte && !retro) {
       if (collectFileInputs().length || pulsanteCaricaDocumento()) REPORT.note.push('la pagina chiede un documento ma nel profilo non ci sono foto salvate');
       return 0;
@@ -2584,6 +2586,7 @@
 
   async function fillOne(item) {
     if (window.__crStop) return false;   // premuto Stop: non si tocca più nessun campo
+    fase(`campo ${item && item.def ? item.def.key : '?'}`);
     const ok = await fillOne0(item);
     if (ok && item && item.d && item.d.el) RIEMPITI.set(item.d.el, item);
     return ok;
@@ -2699,7 +2702,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.95'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.96'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   /** Oggetti comuni, senza accenti né apostrofi (alcuni siti li rifiutano), da 4 a 11 lettere. */
@@ -3906,10 +3909,11 @@
     } catch (_) {}
     // Stop visibile per tutta la durata, da qualunque parte parta (pulsante, popup, app)
     window.__crStop = false;
+    fase('avvio compilazione');
     const st = window.top === window && document.getElementById('cr-autofill-stop');
     if (st) st.classList.add('cr-vis');
     try { return await ((auto && window.top === window) ? runWizard() : run()); }
-    finally { if (st) st.classList.remove('cr-vis'); }
+    finally { if (st) st.classList.remove('cr-vis'); fase('fine compilazione'); }
   }
 
   async function runWizard(maxPassi = 12) {
@@ -3924,7 +3928,9 @@
       try { if (await scegliMetodoClassico()) await sleep(800); } catch (e) { segnala('scelta metodo', e); }
       // Pagina di presentazione senza campi: apre il modulo vero
       try { if (await avviaRegistrazione()) await sleep(1200); } catch (e) { segnala('apertura modulo', e); }
+      fase(`passo ${i + 1}: compilo`);
       const res = await run();
+      fase(`passo ${i + 1}: compilato, controllo prima di Avanti`);
       ultimo = res || {};
       filled += res.filled || 0;
       // Modalità debug: rapporto di questo passo (struttura, compilati, errori del sito), senza valori
@@ -3954,6 +3960,7 @@
       const visibileDavvero = (el) => el.isConnected && isVisible(contenitoreTendina(el) || el);
       const campiPrima = collectFields().filter(visibileDavvero);
       console.log('[Compila Registrazione] avanti →', norm(btn.innerText || btn.value || ''));
+      fase(`passo ${i + 1}: premuto Avanti`);
       realClick(btn);
       passi++;
       // "Cambiato" = i campi di prima non ci sono più (o quasi): un menu che si apre o un messaggio
@@ -4162,6 +4169,11 @@
     close.style.cssText = 'all:initial;display:block;margin:0 0 10px auto;padding:8px 14px;cursor:pointer;color:#b91c1c;background:#fee2e2;border-radius:8px;font:600 14px system-ui';
     close.onclick = () => panel.remove();
     panel.prepend(close);
+  }
+
+  /** Nell'app: dice al lato Android cosa sta facendo il motore (se la pagina va in crash si sa dove). */
+  function fase(testo) {
+    try { if (typeof CRBridge !== 'undefined' && CRBridge && CRBridge.fase) CRBridge.fase(String(testo).slice(0, 160)); } catch (_) {}
   }
 
   /** Ferma tutto: compilazione, avanzamento automatico, conto alla rovescia e ripresa dopo il ricarico. */

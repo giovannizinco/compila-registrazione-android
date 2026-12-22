@@ -317,11 +317,16 @@ class MainActivity : AppCompatActivity() {
 
             // Il motore della pagina si è chiuso (memoria): invece di far chiudere l'app si ricarica
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                Diagnostica.aggiungi(this@MainActivity, "la pagina si è bloccata (memoria): ricarico")
-                Toast.makeText(this@MainActivity,
-                    "⚠ La pagina si è chiusa per mancanza di memoria ed è stata ricaricata: chiudi le schede che non usi e riprova",
-                    Toast.LENGTH_LONG).show()
+                val crash = detail.didCrash()
                 val url = view.url
+                Diagnostica.aggiungi(this@MainActivity,
+                    (if (crash) "la pagina è andata in crash" else "Android ha chiuso la pagina (memoria)") +
+                        " su ${android.net.Uri.parse(url ?: "").host} · fase: ${JsBridge.ultimaFase}")
+                JsBridge.segnalaCrash(this@MainActivity, url, crash, detail.rendererPriorityAtExit(), schede.size)
+                Toast.makeText(this@MainActivity,
+                    if (crash) "⚠ La pagina si è bloccata ed è stata ricaricata (segnalazione inviata)"
+                    else "⚠ Il telefono ha poca memoria: la pagina è stata ricaricata. Chiudi le schede e le app che non usi",
+                    Toast.LENGTH_LONG).show()
                 val i = schede.indexOf(view)
                 if (i >= 0) {
                     val nuova = WebView(this@MainActivity)
