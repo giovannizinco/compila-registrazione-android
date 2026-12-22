@@ -172,3 +172,28 @@
     padding-right: 0 !important;
   }
 }
+
+/* Pulsante Stop accanto alla "C": visibile solo mentre il motore lavora */
+#cr-autofill-stop {
+  all: initial !important;
+  position: fixed !important;
+  right: 18px !important;
+  bottom: 66px !important;   /* sopra la "C": quando lavora la "C" si allarga a sinistra */
+  z-index: 2147483647 !important;
+  display: none !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 40px !important;
+  height: 40px !important;
+  border-radius: 999px !important;
+  background: #dc2626 !important;
+  color: #fff !important;
+  font: 700 16px/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif !important;
+  box-shadow: 0 6px 18px rgba(220, 38, 38, .35) !important;
+  cursor: pointer !important;
+}
+#cr-autofill-stop.cr-vis { display: inline-flex !important; }
+#cr-autofill-stop:hover { background: #b91c1c !important; }
+@media (hover: none), (max-width: 600px) {
+  #cr-autofill-stop { right: 12px !important; bottom: 66px !important; width: 46px !important; height: 46px !important; font-size: 18px !important; }
+}

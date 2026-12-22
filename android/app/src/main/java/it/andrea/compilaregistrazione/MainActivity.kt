@@ -94,6 +94,9 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, ProfileActivity::class.java))
         }
         findViewById<Button>(R.id.btnFill).setOnClickListener { compila() }
+        findViewById<Button>(R.id.btnStop).setOnClickListener {
+            web.evaluateJavascript("document.dispatchEvent(new CustomEvent('cr-autofill-cmd',{detail:'stop'}))", null)
+        }
         findViewById<Button>(R.id.btnImport).setOnClickListener { importaDallaPagina() }
         // Tenendo premuto ⚡ si apre il registro dei problemi
         findViewById<Button>(R.id.btnFill).setOnLongClickListener { mostraDiagnostica(); true }

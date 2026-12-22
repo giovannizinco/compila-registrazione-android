@@ -173,7 +173,7 @@
       let added = 0;
       for (const el of widgets) {
         if (added >= 12) break;
-        if (acc.includes(el) || el.id === 'cr-autofill-panel' || el.closest('#cr-autofill-panel, #cr-autofill-btn')) continue;
+        if (acc.includes(el) || el.id === 'cr-autofill-panel' || el.closest('#cr-autofill-panel, #cr-autofill-btn, #cr-autofill-stop')) continue;
         if (el.querySelector('input, select, textarea')) continue; // ha già un controllo vero dentro
         if (el.closest('[role="option"], li, nav, header, footer')) continue;
         const txt = (el.textContent || '').trim();
@@ -1725,7 +1725,7 @@
   const RX_PULSANTE_DOC = /^(carica|caricare|allega|aggiungi|invia|upload|seleziona)\b.{0,25}\b(document|foto del document|immagin|carta d identita|fronte|file)/;
   function pulsanteCaricaDocumento() {
     for (const el of document.querySelectorAll('button, [role="button"], a, label, .btn, [class*="upload" i]')) {
-      if (!isVisible(el) || el.closest('#cr-autofill-toast, #cr-autofill-btn')) continue;
+      if (!isVisible(el) || el.closest('#cr-autofill-toast, #cr-autofill-btn, #cr-autofill-stop')) continue;
       const t = norm(el.innerText || el.getAttribute('aria-label') || '').replace(/^[^a-z0-9]+/, '');   // via icone/emoji davanti
       if (t.length > 60 || !RX_PULSANTE_DOC.test(t)) continue;
       if (/registr|conferma|invia la richiesta|crea conto/.test(t)) continue;   // mai il pulsante finale
@@ -2583,6 +2583,7 @@
   const RIEMPITI = new Map();
 
   async function fillOne(item) {
+    if (window.__crStop) return false;   // premuto Stop: non si tocca più nessun campo
     const ok = await fillOne0(item);
     if (ok && item && item.d && item.d.el) RIEMPITI.set(item.d.el, item);
     return ok;
@@ -2698,7 +2699,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.94'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.95'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   /** Oggetti comuni, senza accenti né apostrofi (alcuni siti li rifiutano), da 4 a 11 lettere. */
@@ -3670,7 +3671,7 @@
   const RX_PAROLE_ERRORE = /\b(errore|errato|errata|non valid[oa]|non e valid[oa]|non corretto|non corrisponde|non consentit|obbligatori|richiest[oa]|inserisci|inserire|compila|seleziona|gia (registrat|in uso|present|associat|utilizzat|esistent)|impossibile|non e possibile|riprova|scadut|troppo (corto|lungo|breve)|almeno \d+|minimo \d+|massimo \d+|formato|invalid|required|already|wrong|failed|must|cannot)\b/;
   const SEL_CAMPO = '.form-group, .form-field, .form-item, .form-row, .field, .input-wrapper, .input-group, mat-form-field, .mat-form-field, .mat-mdc-form-field, .fh-text-input, .dynamic-form-control, [class*="form-control-wrapper" i]';
 
-  function nostroElemento(n) { return !!(n.closest && n.closest('#cr-autofill-toast, #cr-autofill-panel, #cr-autofill-btn')); }
+  function nostroElemento(n) { return !!(n.closest && n.closest('#cr-autofill-toast, #cr-autofill-panel, #cr-autofill-btn, #cr-autofill-stop')); }
 
   function testoRosso(n) {
     try {
@@ -3872,6 +3873,8 @@
     const lbl = btn && btn.querySelector('.cr-lbl');
     if (!btn || !lbl) return;
     btn.classList.toggle('cr-busy', !!testo);
+    const st = document.getElementById('cr-autofill-stop');
+    if (st) st.classList.toggle('cr-vis', !!testo);
     lbl.textContent = testo || 'Compila Form';
   }
 
@@ -3901,7 +3904,12 @@
       const res = await chrome.storage.local.get(STORAGE_KEY);
       auto = flagOn(res[STORAGE_KEY] || {}, 'avanzamentoAuto');
     } catch (_) {}
-    return (auto && window.top === window) ? runWizard() : run();
+    // Stop visibile per tutta la durata, da qualunque parte parta (pulsante, popup, app)
+    window.__crStop = false;
+    const st = window.top === window && document.getElementById('cr-autofill-stop');
+    if (st) st.classList.add('cr-vis');
+    try { return await ((auto && window.top === window) ? runWizard() : run()); }
+    finally { if (st) st.classList.remove('cr-vis'); }
   }
 
   async function runWizard(maxPassi = 12) {
@@ -4156,8 +4164,28 @@
     panel.prepend(close);
   }
 
+  /** Ferma tutto: compilazione, avanzamento automatico, conto alla rovescia e ripresa dopo il ricarico. */
+  function fermaCompilazione() {
+    window.__crStop = true;
+    try { togliRipresa(); } catch (_) {}
+    try { etichettaPulsante(null); } catch (_) {}
+    const b = document.getElementById('cr-autofill-btn');
+    if (b) b.classList.remove('cr-busy');
+    try { toast('✋ Fermato: non compilo e non vado avanti', 'cr-info'); } catch (_) {}
+  }
+
   function injectButton() {
     if (window !== window.top) return; // il pulsante solo nel frame principale
+    if (!document.getElementById('cr-autofill-stop')) {
+      // Pulsante Stop accanto alla "C": compare solo mentre il motore lavora (o conta i secondi)
+      const stop = document.createElement('button');
+      stop.id = 'cr-autofill-stop';
+      stop.type = 'button';
+      stop.title = 'Ferma la compilazione';
+      stop.textContent = '■';
+      stop.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); fermaCompilazione(); });
+      document.documentElement.appendChild(stop);
+    }
     if (document.getElementById('cr-autofill-btn')) return;
     const btn = document.createElement('button');
     btn.id = 'cr-autofill-btn';
@@ -4166,7 +4194,10 @@
     const ico = document.createElement('span'); ico.className = 'cr-ico'; ico.textContent = 'C';
     const lbl = document.createElement('span'); lbl.className = 'cr-lbl'; lbl.textContent = 'Compila Form';
     btn.append(ico, lbl);
-    const setBusy = (on) => { btn.classList.toggle('cr-busy', on); lbl.textContent = on ? 'Compilo…' : 'Compila Form'; };
+    const setBusy = (on) => {
+      btn.classList.toggle('cr-busy', on); lbl.textContent = on ? 'Compilo…' : 'Compila Form';
+      const st = document.getElementById('cr-autofill-stop'); if (st) st.classList.toggle('cr-vis', on);
+    };
     btn.title = 'Compila automaticamente i campi di registrazione';
     try { btn.dataset.ext = chrome.runtime.id; btn.dataset.ver = chrome.runtime.getManifest().version; } catch (_) {}
     btn.addEventListener('click', async (e) => {
@@ -4188,7 +4219,7 @@
         return;
       }
       if (btn.classList.contains('cr-busy')) {   // già in corsa: un tocco la ferma
-        window.__crStop = true; togliRipresa(); setBusy(false); lbl.textContent = 'Fermo ✋';
+        fermaCompilazione(); setBusy(false); lbl.textContent = 'Fermo ✋';
         setTimeout(() => { if (!btn.classList.contains('cr-busy')) lbl.textContent = 'Compila Form'; }, 1500);
         return;
       }
@@ -4223,7 +4254,7 @@
     catch (_) { showResultToast(await runOrWizard()); }
     etichettaPulsante(null);
   })();
-  new MutationObserver(() => { if (!document.getElementById('cr-autofill-btn')) injectButton(); })
+  new MutationObserver(() => { if (!document.getElementById('cr-autofill-btn') || !document.getElementById('cr-autofill-stop')) injectButton(); })
     .observe(document.documentElement, { childList: true });
 
   // Comando via CustomEvent dalla pagina (debug): document.dispatchEvent(new CustomEvent('cr-autofill-cmd',{detail:'probe'}))
@@ -4231,6 +4262,7 @@
   document.addEventListener('cr-autofill-cmd', async (ev) => {
     const cmd = (ev.detail && ev.detail.cmd) || ev.detail || 'run';
     try {
+      if (cmd === 'stop') return void fermaCompilazione();
       if (cmd === 'profile') return void showProfilePanel();
       if (cmd === 'probe2' || (ev.detail && ev.detail.cmd === 'probe2')) {
         let res = null;

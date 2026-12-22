@@ -155,6 +155,27 @@
             android:stateListAnimator="@null"
             android:elevation="4dp" />
 
+        <!-- Stop: ferma compilazione e avanzamento automatico nella scheda aperta -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnStop"
+            android:layout_width="52dp"
+            android:layout_height="52dp"
+            android:layout_marginStart="8dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:insetLeft="0dp"
+            android:insetRight="0dp"
+            android:padding="0dp"
+            android:minWidth="0dp"
+            app:backgroundTint="#DC2626"
+            app:cornerRadius="16dp"
+            android:contentDescription="Ferma la compilazione"
+            android:text="■"
+            android:textColor="#FFFFFF"
+            android:textSize="18sp"
+            android:stateListAnimator="@null"
+            android:elevation="4dp" />
+
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnImport"
             android:layout_width="0dp"
