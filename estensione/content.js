@@ -349,7 +349,9 @@
 
   /** Etichetta "sopra" il componente: la <label> sorella di uno dei contenitori (PrimeVue, Fastbet). */
   function etichettaSopra(el) {
-    for (let n = el, i = 0; n && i < 4; n = n.parentElement, i++) {
+    for (let n = el, i = 0; n && i < 6; n = n.parentElement, i++) {
+      // Salendo non si deve uscire dal riquadro di questo campo
+      if (i > 0 && n.querySelectorAll && n.querySelectorAll('input:not([type=hidden]), select, textarea').length > 1) break;
       for (let prima = n.previousElementSibling, j = 0; prima && j < 2; prima = prima.previousElementSibling, j++) {
         if (prima.querySelector && prima.querySelector('input, select, textarea, [role="combobox"]')) break;
         const t = (prima.textContent || '').trim();
@@ -388,6 +390,8 @@
         }
       }
     } catch (_) {}
+    // <label for> vuota e testo vero in un <p> sopra (Winbet: «Stato di Residenza», «Città di Residenza»)
+    if (!(testo && testo.trim())) { const sopra = etichettaSopra(el); if (sopra) return sopra; }
     return testo;
   }
 
@@ -736,7 +740,8 @@
       autocomplete: ['address-level1'],
       match: /\b(provincia|province|prov|pr|sigla|regione|state|region)\b/,
       antiContext: RX_NASCITA,
-      exclude: /\b(stato civile|nazione|country|estero|nascita|birth)\b|rilasc|emission|emess|issue|issued|issuing/,
+      // «Stato di residenza» è il paese (Winbet: id residence-State, già su «Italia»), non la provincia
+      exclude: /\b(stato|nazione|country|estero|nascita|birth)\b|rilasc|emission|emess|issue|issued|issuing/,
       value: (p, d) => provinceValueFor(p.provinciaResidenzaSigla, p.provinciaResidenza, d)
     },
     {
@@ -2742,7 +2747,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.100'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.101'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   /** Oggetti comuni, senza accenti né apostrofi (alcuni siti li rifiutano), da 4 a 11 lettere. */
@@ -2763,7 +2768,8 @@
    */
   function generatePassword(maxLen = 16, symbols, minLen = 8) {
     // senza regole del sito: i simboli accettati quasi ovunque (sottoinsieme di SAFE_SYMBOLS)
-    const sym = symbols === undefined || symbols === null ? '!?+' : symbols;
+    // niente «+»: Winbet (e la sua piattaforma) lo rifiuta con «Password debole»
+    const sym = symbols === undefined || symbols === null ? '!?' : symbols;
     const finale = () => (sym ? sym[randInt(sym.length)] : '');
     const cifre = () => (randInt(2) ? String(10 + randInt(90)) : String(100 + randInt(900)));   // 2 o 3 cifre
     const lo = Math.max(1, minLen), hi = Math.max(lo, maxLen);
