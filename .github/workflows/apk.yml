@@ -53,6 +53,11 @@ jobs:
           for f in content.js styles.css popup.js bettools.js; do
             [ -f "estensione/$f" ] && cp "estensione/$f" "android/app/src/main/assets/$f"
           done
+          # motore Firefox (GeckoView): stessi file nell'estensione interna
+          mkdir -p android/app/src/main/assets/gecko
+          for f in content.js styles.css comuni.json; do
+            [ -f "estensione/$f" ] && cp "estensione/$f" "android/app/src/main/assets/gecko/$f"
+          done
 
       - uses: actions/setup-java@v4
         with:
@@ -65,7 +70,10 @@ jobs:
 
       - name: Compila
         working-directory: android
-        run: gradle --no-daemon assembleDebug
+        run: |
+          gradle --no-daemon assembleDebug
+          # versione di GeckoView usata (dipendenza "+", la più recente stabile)
+          gradle --no-daemon -q :app:dependencies --configuration debugRuntimeClasspath | grep -m1 "geckoview" || true
 
       - name: Firma uguale a quella delle versioni già installate?
         run: |

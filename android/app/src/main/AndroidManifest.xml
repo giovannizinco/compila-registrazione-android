@@ -33,6 +33,12 @@
         </activity>
 
         <activity
+            android:name=".GeckoActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|screenLayout|smallestScreenSize|uiMode|density" />
+        <activity
             android:name=".ProfileActivity"
             android:label="@string/titolo_profilo"
             android:theme="@style/Theme.CompilaRegistrazione.Profilo"

@@ -11,8 +11,11 @@ android {
         applicationId = "it.andrea.compilaregistrazione"
         minSdk = 26
         targetSdk = 34
-        versionCode = 12010
-        versionName = "1.9.109"
+        versionCode = 12011
+        versionName = "1.9.110"
+        // GeckoView porta il motore nativo di Firefox: solo i telefoni a 64 bit, per non far
+        // diventare l'APK enorme (con tutte le architetture supererebbe i 200 MB)
+        ndk { abiFilters += listOf("arm64-v8a") }
     }
 
     // Su GitHub (compilazione automatica) la chiave del Mac arriva da CR_KEYSTORE: così l'APK ha
@@ -45,4 +48,6 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.webkit:webkit:1.11.0")
+    // Motore Firefox, scelto nel Profilo in alternativa alla WebView (ultima versione stabile)
+    implementation("org.mozilla.geckoview:geckoview:+")
 }

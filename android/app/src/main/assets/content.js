@@ -13,7 +13,7 @@
  *  6. Compilazione sequenziale con delay 150-300 ms per far "digerire" gli eventi alla SPA.
  */
 
-(() => {
+((chrome) => {
   'use strict';
 
   // Evita doppia inizializzazione (es. re-injection in SPA)
@@ -2827,7 +2827,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.109'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.110'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   /** Oggetti comuni, senza accenti né apostrofi (alcuni siti li rifiutano), da 4 a 11 lettere. */
@@ -4516,4 +4516,7 @@
       return false;
     }
   });
-})();
+})(
+  // Motore Firefox dell'app (GeckoView): le API chrome.* arrivano da ponte.js; altrove le solite
+  (typeof globalThis !== 'undefined' && globalThis.__crChromeGecko) || chrome
+);

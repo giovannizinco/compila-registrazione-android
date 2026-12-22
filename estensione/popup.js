@@ -14,7 +14,8 @@ const FIELDS = [
   'tipoDocumento', 'numeroDocumento', 'rilasciatoDa', 'enteRilascio', 'nazionalitaRilascio',
   'comuneRilascio', 'provinciaRilascioSigla', 'dataRilascio', 'dataScadenza',
   'telefono', 'email', 'professione',
-  'nickBase', 'nickStyle', 'pwdLength', 'rispostaSegreta', 'limiteDeposito', 'periodicitaLimite'
+  'nickBase', 'nickStyle', 'pwdLength', 'rispostaSegreta', 'limiteDeposito', 'periodicitaLimite',
+  'motoreBrowser'
 ];
 const CHECKBOXES = ['reusePerSite', 'pepNo', 'consensiObbligatori', 'consensiMarketing', 'avanzamentoAuto', 'segnalazioni', 'debugPassi', 'compilaAlTocco'];
 const HISTORY_KEY = 'autofillRegistrations';

@@ -283,7 +283,8 @@
     #btChiave summary { cursor: pointer; color: var(--muted); }
     #btChiave input { width: 100%; margin-top: 6px; }
     html.mobile .bt-sito { padding: 12px; font-size: 15px; }
-  </style>
+    html:not(.mobile) .solo-app { display: none; }
+</style>
 </head>
 <body>
   <h1 class="cr-hero"><span class="cr-badge">C</span><img class="cr-logo" src="icons/logo-mans.svg" alt="MANS"><span class="cr-titoli"><b>Compila Registrazione</b><small>Il tuo profilo, pronto per ogni sito</small></span><span id="autosaveMark" style="opacity:0;transition:opacity .3s"></span></h1>
@@ -492,6 +493,14 @@
             <input type="checkbox" id="avanzamentoAuto" name="avanzamentoAuto" style="width:auto" checked>
             Vai avanti da solo negli step ogni 3 secondi (si ferma su bonus, captcha, OTP e invio finale)
           </label>
+          <div class="solo-app" style="margin-top:8px">
+            <label for="motoreBrowser">Motore del browser (app)</label>
+            <select id="motoreBrowser" name="motoreBrowser">
+              <option value="">Chrome (WebView) — di serie</option>
+              <option value="firefox">Firefox (GeckoView)</option>
+            </select>
+            <p class="hint">Firefox regge meglio alcune pagine pesanti (caricamento dei documenti). Il cambio vale quando torni al browser; gli accessi ai siti fatti con un motore non valgono nell'altro.</p>
+          </div>
           <label style="display:flex;align-items:center;gap:6px;margin-top:8px;font-size:12px;color:var(--text)">
             <input type="checkbox" id="compilaAlTocco" name="compilaAlTocco" style="width:auto" checked>
             Tocca una casella vuota per compilare solo quella

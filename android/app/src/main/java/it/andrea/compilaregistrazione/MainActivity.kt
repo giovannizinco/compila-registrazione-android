@@ -704,6 +704,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Motore Firefox scelto nel Profilo: si passa a quel browser, sulla pagina aperta
+        if (GeckoActivity.motoreFirefox(this)) {
+            val url = schede.getOrNull(attiva)?.let { urlDi(it) }?.takeIf { it.startsWith("http") }
+            startActivity(Intent(this, GeckoActivity::class.java).apply { if (url != null) putExtra(GeckoActivity.EXTRA_URL, url) })
+            finish()
+        }
+    }
+
     override fun onPause() {
         super.onPause()
         // I cookie (accessi, sessioni, passi della registrazione) si scrivono subito su disco:

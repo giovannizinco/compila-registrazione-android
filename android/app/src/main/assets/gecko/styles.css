@@ -1,0 +1,199 @@
+/* styles.css — pulsante flottante e toast iniettati nella pagina.
+   Selettori con prefisso "cr-" e !important per non farsi sovrascrivere dal CSS del sito. */
+
+#cr-autofill-btn {
+  all: initial !important;
+  position: fixed !important;
+  right: 18px !important;
+  bottom: 18px !important;
+  z-index: 2147483647 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  height: 40px !important;
+  min-width: 40px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 999px !important;
+  background: linear-gradient(135deg, #4f46e5, #7c3aed) !important;
+  color: #fff !important;
+  font: 700 14px/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif !important;
+  cursor: pointer !important;
+  box-shadow: 0 8px 20px rgba(79, 70, 229, .4), inset 0 0 0 2px rgba(255, 255, 255, .2) !important;
+  opacity: .85 !important;
+  transition: opacity .15s ease, box-shadow .15s ease, transform .15s ease !important;
+  user-select: none !important;
+  overflow: hidden !important;
+}
+
+#cr-autofill-btn .cr-ico {
+  all: initial !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex: 0 0 40px !important;
+  width: 40px !important;
+  height: 40px !important;
+  color: #fff !important;
+  font: 800 18px/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif !important;
+  cursor: pointer !important;
+}
+
+#cr-autofill-btn .cr-lbl {
+  all: initial !important;
+  display: inline-block !important;
+  max-width: 0 !important;
+  opacity: 0 !important;
+  overflow: hidden !important;
+  white-space: nowrap !important;
+  color: #fff !important;
+  font: 600 13px/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif !important;
+  cursor: pointer !important;
+  transition: max-width .2s ease, opacity .15s ease, padding .2s ease !important;
+}
+
+/* Al passaggio del mouse (o durante la compilazione) si allarga e mostra l'etichetta */
+#cr-autofill-btn:hover,
+#cr-autofill-btn:focus-visible,
+#cr-autofill-btn.cr-busy {
+  opacity: 1 !important;
+  box-shadow: 0 10px 26px rgba(80, 20, 160, .45), inset 0 0 0 2px rgba(255, 255, 255, .22) !important;
+}
+
+#cr-autofill-btn:hover .cr-lbl,
+#cr-autofill-btn:focus-visible .cr-lbl,
+#cr-autofill-btn.cr-busy .cr-lbl {
+  max-width: 140px !important;
+}
+
+#cr-autofill-btn.cr-busy .cr-lbl {
+  max-width: 280px !important;
+  opacity: 1 !important;
+  padding-right: 16px !important;
+}
+
+#cr-autofill-btn:active {
+  transform: scale(.96) !important;
+}
+
+#cr-autofill-btn:disabled {
+  cursor: progress !important;
+}
+
+#cr-autofill-toast {
+  all: initial !important;
+  position: fixed !important;
+  right: 20px !important;
+  bottom: 72px !important;
+  z-index: 2147483647 !important;
+  max-width: 360px !important;
+  box-sizing: border-box !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 3px !important;
+  padding: 12px 16px 12px 18px !important;
+  border-radius: 16px !important;
+  background: rgba(22, 26, 43, .94) !important;
+  -webkit-backdrop-filter: blur(10px) !important;
+  backdrop-filter: blur(10px) !important;
+  color: #fff !important;
+  font: 500 13px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif !important;
+  box-shadow: 0 12px 32px rgba(22, 26, 43, .35), inset 0 0 0 1px rgba(255, 255, 255, .06) !important;
+  border-left: 5px solid #7c3aed !important;
+  opacity: 0 !important;
+  transform: translateY(10px) scale(.98) !important;
+  pointer-events: none !important;
+  transition: opacity .22s ease, transform .22s ease !important;
+}
+
+#cr-autofill-toast .cr-t1 {
+  all: initial !important;
+  display: block !important;
+  color: #fff !important;
+  font: 700 14px/1.35 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif !important;
+  white-space: pre-line !important;
+}
+
+#cr-autofill-toast .cr-t2 {
+  all: initial !important;
+  display: block !important;
+  color: rgba(255, 255, 255, .66) !important;
+  font: 500 11.5px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif !important;
+  white-space: pre-line !important;
+}
+
+#cr-autofill-toast.cr-show {
+  opacity: 1 !important;
+  transform: translateY(0) scale(1) !important;
+  pointer-events: auto !important;   /* si tocca per aprire la diagnostica */
+}
+
+/* Colore di stato a sinistra */
+#cr-autofill-toast.cr-ok    { border-left-color: #10b981 !important; }
+#cr-autofill-toast.cr-warn  { border-left-color: #f59e0b !important; }
+#cr-autofill-toast.cr-error { border-left-color: #ef4444 !important; background: rgba(69, 10, 10, .95) !important; }
+#cr-autofill-toast.cr-info  { border-left-color: #7c3aed !important; }
+
+/* Schermi piccoli e touch (app Android, Chrome da telefono): tutto più grande e a tutta larghezza */
+@media (max-width: 640px), (pointer: coarse) {
+  #cr-autofill-btn {
+    right: 12px !important;
+    bottom: 12px !important;
+    height: 46px !important;
+    min-width: 46px !important;
+  }
+
+  #cr-autofill-btn .cr-ico {
+    flex-basis: 46px !important;
+    width: 46px !important;
+    height: 46px !important;
+    font-size: 20px !important;
+  }
+
+  #cr-autofill-toast {
+    left: 10px !important;
+    right: 10px !important;
+    bottom: 80px !important;
+    max-width: none !important;
+    padding: 14px 16px 14px 18px !important;
+  }
+
+  #cr-autofill-toast .cr-t1 { font-size: 15.5px !important; }
+  #cr-autofill-toast .cr-t2 { font-size: 12.5px !important; }
+
+}
+
+/* Sul telefono non esiste il "passaggio del mouse": dopo un tocco il pulsante resterebbe aperto
+   ("CCompila Form" sopra il riepilogo). Lì si allarga solo mentre lavora. */
+@media (hover: none) {
+  #cr-autofill-btn:hover:not(.cr-busy) .cr-lbl,
+  #cr-autofill-btn:focus-visible:not(.cr-busy) .cr-lbl {
+    max-width: 0 !important;
+    opacity: 0 !important;
+    padding-right: 0 !important;
+  }
+}
+
+/* Pulsante Stop accanto alla "C": visibile solo mentre il motore lavora */
+#cr-autofill-stop {
+  all: initial !important;
+  position: fixed !important;
+  right: 18px !important;
+  bottom: 66px !important;   /* sopra la "C": quando lavora la "C" si allarga a sinistra */
+  z-index: 2147483647 !important;
+  display: none !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 40px !important;
+  height: 40px !important;
+  border-radius: 999px !important;
+  background: #dc2626 !important;
+  color: #fff !important;
+  font: 700 16px/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif !important;
+  box-shadow: 0 6px 18px rgba(220, 38, 38, .35) !important;
+  cursor: pointer !important;
+}
+#cr-autofill-stop.cr-vis { display: inline-flex !important; }
+#cr-autofill-stop:hover { background: #b91c1c !important; }
+@media (hover: none), (max-width: 600px) {
+  #cr-autofill-stop { right: 12px !important; bottom: 66px !important; width: 46px !important; height: 46px !important; font-size: 18px !important; }
+}
