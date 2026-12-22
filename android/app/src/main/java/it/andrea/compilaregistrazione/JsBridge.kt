@@ -148,7 +148,9 @@ class JsBridge(private val ctx: Context) {
     @JavascriptInterface
     fun docInizio(lato: String): String = try {
         val docs = JSONObject(Store.readKeys(ctx, "[\"autofillDocs\"]")).optJSONObject("autofillDocs")
-        val d = docs?.optJSONObject(lato)
+        // "id:fronte" = foto di un documento non attivo (archivio), scelto perché il sito non accetta l'attivo
+        val d = if (lato.contains(':')) docs?.optJSONObject("archivio")?.optJSONObject(lato.substringBefore(':'))?.optJSONObject(lato.substringAfter(':'))
+            else docs?.optJSONObject(lato)
         val url = d?.optString("dataUrl").orEmpty()
         val virgola = url.indexOf(',')
         if (d == null || virgola < 0) { docB64 = null; "" } else {

@@ -410,6 +410,12 @@
 
     <fieldset>
       <legend>Documento d'identità</legend>
+      <div class="docscelta" style="display:flex;gap:6px;align-items:center;margin-bottom:8px">
+        <select id="docScelta" style="flex:1;min-width:0" title="Documento usato per compilare"></select>
+        <button type="button" id="docNuovo" class="secondary" title="Aggiungi un altro documento" style="width:auto;padding:6px 10px">＋</button>
+        <button type="button" id="docElimina" class="secondary" title="Elimina questo documento" style="width:auto;padding:6px 10px">🗑</button>
+      </div>
+      <p class="hint" id="docSceltaHint" style="margin-top:-4px">Puoi salvare più documenti: si compila con quello scelto qui; se un sito non accetta quel tipo, il motore usa da solo un altro documento che accetta.</p>
       <div class="row">
         <div>
           <label for="tipoDocumento">Tipo di documento</label>

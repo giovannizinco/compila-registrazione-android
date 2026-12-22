@@ -101,8 +101,86 @@ function readForm() {
   // Telefono: rimuove spazi/trattini interni
   data.telefono = data.telefono.replace(/[\s\-.]/g, '');
 
+  // Più documenti: quello nel form è il documento attivo, gli altri restano com'erano
+  const attuale = Object.fromEntries(CAMPI_DOC.map((k) => [k, data[k] || '']));
+  if (!DOCUMENTI.length) DOCUMENTI = [{ id: nuovoIdDoc() }];
+  DOCUMENTI[DOC_ATTIVO] = { ...DOCUMENTI[DOC_ATTIVO], ...attuale };
+  data.documenti = DOCUMENTI.map((d) => ({ ...d }));
+  data.documentoAttivo = DOC_ATTIVO;
+
   return data;
 }
+
+/* ------------------------------------------------------------------ */
+/*  Più documenti                                                       */
+/* ------------------------------------------------------------------ */
+const CAMPI_DOC = ['tipoDocumento', 'numeroDocumento', 'rilasciatoDa', 'enteRilascio', 'nazionalitaRilascio',
+  'comuneRilascio', 'provinciaRilascioSigla', 'dataRilascio', 'dataScadenza'];
+let DOCUMENTI = [];
+let DOC_ATTIVO = 0;
+const nuovoIdDoc = () => 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+
+function etichettaDoc(d, i) {
+  const num = d.numeroDocumento ? ' · ' + d.numeroDocumento : '';
+  const sc = d.dataScadenza ? ' · scade ' + d.dataScadenza : '';
+  return `${i + 1}. ${d.tipoDocumento || 'Documento'}${num}${sc}`;
+}
+
+function renderSceltaDoc() {
+  const sel = $('docScelta');
+  if (!sel) return;
+  sel.innerHTML = '';
+  DOCUMENTI.forEach((d, i) => {
+    const o = document.createElement('option');
+    o.value = String(i); o.textContent = etichettaDoc(d, i);
+    sel.appendChild(o);
+  });
+  sel.value = String(DOC_ATTIVO);
+  $('docElimina').disabled = DOCUMENTI.length < 2;
+}
+
+/** Sposta le foto: quelle del documento lasciato vanno in archivio, arrivano quelle del nuovo. */
+async function scambiaFoto(daId, aId, eliminaDa = false) {
+  const res = await chrome.storage.local.get(DOCS_KEY);
+  const docs = res[DOCS_KEY] || {};
+  const archivio = docs.archivio || {};
+  if (daId && !eliminaDa && (docs.fronte || docs.retro)) archivio[daId] = { fronte: docs.fronte, retro: docs.retro };
+  if (eliminaDa && daId) delete archivio[daId];
+  const nuove = (aId && archivio[aId]) || {};
+  if (aId) delete archivio[aId];
+  const out = { archivio };
+  if (nuove.fronte) out.fronte = nuove.fronte;
+  if (nuove.retro) out.retro = nuove.retro;
+  await chrome.storage.local.set({ [DOCS_KEY]: out });
+}
+
+async function cambiaDocumento(indice, eliminaAttuale = false) {
+  const prima = readForm();                         // salva il documento che stai lasciando
+  const daId = DOCUMENTI[DOC_ATTIVO] && DOCUMENTI[DOC_ATTIVO].id;
+  if (eliminaAttuale) { DOCUMENTI.splice(DOC_ATTIVO, 1); if (indice > DOC_ATTIVO) indice--; }
+  DOC_ATTIVO = Math.min(Math.max(0, indice), DOCUMENTI.length - 1);
+  const d = DOCUMENTI[DOC_ATTIVO] || {};
+  for (const k of CAMPI_DOC) if ($(k)) $(k).value = d[k] || (k === 'nazionalitaRilascio' ? 'Italia' : '');
+  await scambiaFoto(daId, d.id, eliminaAttuale);
+  const data = { ...prima, ...readForm() };
+  await chrome.storage.local.set({ [STORAGE_KEY]: data });
+  renderSceltaDoc();
+  if (typeof loadDocs === 'function') await loadDocs();
+}
+
+$('docScelta').addEventListener('change', (e) => cambiaDocumento(parseInt(e.target.value, 10)).then(() => showStatus('Documento cambiato ✔')));
+$('docNuovo').addEventListener('click', async () => {
+  readForm();
+  DOCUMENTI.push({ id: nuovoIdDoc() });
+  await cambiaDocumento(DOCUMENTI.length - 1);
+  showStatus('Nuovo documento: compila i dati e metti le foto');
+});
+$('docElimina').addEventListener('click', async () => {
+  if (DOCUMENTI.length < 2) return;
+  if (!confirm(`Eliminare «${etichettaDoc(DOCUMENTI[DOC_ATTIVO], DOC_ATTIVO)}» e le sue foto?`)) return;
+  await cambiaDocumento(DOC_ATTIVO === 0 ? 1 : 0, true);
+  showStatus('Documento eliminato');
+});
 
 /** Popola il form con i dati salvati. */
 function writeForm(data) {
@@ -118,6 +196,11 @@ function writeForm(data) {
   for (const key of CHECKBOXES) {
     if (data[key] !== undefined) $(key).checked = Boolean(data[key]);
   }
+  DOCUMENTI = Array.isArray(data.documenti) && data.documenti.length ? data.documenti.map((d) => ({ ...d }))
+    : [{ id: nuovoIdDoc(), ...Object.fromEntries(CAMPI_DOC.map((k) => [k, data[k] || ''])) }];
+  DOCUMENTI.forEach((d) => { if (!d.id) d.id = nuovoIdDoc(); });
+  DOC_ATTIVO = Math.min(Math.max(0, data.documentoAttivo | 0), DOCUMENTI.length - 1);
+  renderSceltaDoc();
 }
 
 let caricato = false;
@@ -468,11 +551,29 @@ async function importFromPage() {
     if (!keys.length) return showStatus('Nessun campo compilato riconosciuto nella pagina', 'err');
     // Unisce con il profilo corrente: i valori letti dalla pagina sovrascrivono solo i campi non vuoti
     const current = readForm();
-    for (const k of keys) if (k in current) current[k] = found[k];
+    for (const k of keys) if (k in current && k !== 'documenti') current[k] = found[k];
+    // Documenti: si aggiungono quelli nuovi (stesso numero = aggiornato), attivo quello che scade più tardi
+    const letti = found.__documenti || (found.numeroDocumento ? [Object.fromEntries(CAMPI_DOC.map((k) => [k, found[k] || '']))] : []);
+    for (const n of letti) {
+      const uguale = DOCUMENTI.find((d) => d.numeroDocumento && d.numeroDocumento === n.numeroDocumento);
+      if (uguale) Object.assign(uguale, Object.fromEntries(Object.entries(n).filter(([, v]) => v)));
+      else if (DOCUMENTI.length === 1 && !DOCUMENTI[0].numeroDocumento) Object.assign(DOCUMENTI[0], n);
+      else DOCUMENTI.push({ id: nuovoIdDoc(), ...n });
+    }
+    if (found.numeroDocumento) {
+      const i = DOCUMENTI.findIndex((d) => d.numeroDocumento === found.numeroDocumento);
+      if (i >= 0 && i !== DOC_ATTIVO) {
+        // le foto restano col documento a cui appartengono
+        await scambiaFoto(DOCUMENTI[DOC_ATTIVO].id, DOCUMENTI[i].id);
+        DOC_ATTIVO = i;
+      }
+    }
+    current.documenti = DOCUMENTI; current.documentoAttivo = DOC_ATTIVO;
     const normalized = Object.assign(current, readFormNormalize(current));
     await chrome.storage.local.set({ [STORAGE_KEY]: normalized });
     writeForm(normalized);
-    showStatus(`Importati ${keys.length} campi e salvati ✔`);
+    showStatus(`Importati ${keys.length} campi${letti.length > 1 ? ` e ${letti.length} documenti` : ''} e salvati ✔`);
+    if (typeof loadDocs === 'function') await loadDocs();
   } catch (err) {
     showStatus('Ricarica la pagina e riprova (script non attivo)', 'err');
   }

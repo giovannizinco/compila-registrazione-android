@@ -1552,7 +1552,7 @@
     [/^(tipo di documento|tipo documento)$/, '@docTipo']
   ];
 
-  const RX_TIPO_DOC = /(carta d identita|carta identita|c identita|cie|patente|passaporto)/;
+  const RX_TIPO_DOC = /(carta d\W?\s?identita|carta identita|c identita|\bcie\b|patente|passaporto)/;
 
   function scrapeTextPage() {
     const out = {};
@@ -1606,13 +1606,29 @@
         }
         continue;
       }
-      if (k === '@docNumero') { doc = { numero: v }; docs.push(doc); continue; }
+      if (k === '@docNumero') {
+        // un tipo letto subito prima del numero ("Carta d'identità" come titolo della scheda) va con questo
+        if (doc && !doc.numero) doc.numero = v; else { doc = { numero: v }; docs.push(doc); }
+        continue;
+      }
+      // Tipo dopo che la scheda corrente ha già numero e altri dati: è il titolo della scheda successiva
+      if (k === '@docTipo' && doc && doc.numero && (doc.tipo || doc.scadenza || doc.rilascio)) { doc = { tipo: v }; docs.push(doc); continue; }
       if (!doc) { doc = {}; docs.push(doc); }
       if (k === '@docRilascio') doc.rilascio = v;
       if (k === '@docScadenza') doc.scadenza = v;
       if (k === '@docLuogo') doc.luogo = v;
       if (k === '@docTipo') doc.tipo = v;
     }
+    // Tutti i documenti della scheda (BetTools può averne più d'uno), nel formato del profilo
+    const tipoDi = (d) => { const t = norm(d.tipo || ''); return /patente/.test(t) ? 'Patente' : /passaporto|passport/.test(t) ? 'Passaporto' : t ? "Carta d'identità" : ''; };
+    const tutti = docs.filter((d) => d.numero).map((d) => {
+      const r = parseDataLibera(d.rilascio || ''), sc = parseDataLibera(d.scadenza || '');
+      const comune = d.luogo ? d.luogo.split(/\s*[—–-]\s*/)[0].trim() : '';
+      return { tipoDocumento: tipoDi(d), numeroDocumento: d.numero.toUpperCase().replace(/\s+/g, ''),
+        dataRilascio: r ? `${r.g}/${r.m}/${r.a}` : '', dataScadenza: sc ? `${sc.g}/${sc.m}/${sc.a}` : '',
+        rilasciatoDa: comune, comuneRilascio: comune };
+    });
+    if (tutti.length > 1) out.__documenti = tutti;
     // il documento valido più a lungo è quello buono
     const chiave = (d) => { const p = parseDataLibera(d.scadenza || ''); return p ? `${p.a}${p.m}${p.g}` : '0'; };
     const best = docs.filter((d) => d.numero).sort((a, b) => chiave(b).localeCompare(chiave(a)))[0];
@@ -1774,6 +1790,66 @@
    * qualche MB l'una e sul telefono caricarle a ogni compilazione (e a ogni step) faceva
    * chiudere la pagina per mancanza di memoria.
    */
+  /* ------------------------------------------------------------------ */
+  /*  Più documenti nel profilo: si usa quello attivo, ma se il sito non  */
+  /*  accetta quel tipo (es. solo carta d'identità e patente) si passa a  */
+  /*  uno che accetta. La scelta vale per tutto il sito (sessionStorage). */
+  /* ------------------------------------------------------------------ */
+  const CAMPI_DOC = ['tipoDocumento', 'numeroDocumento', 'rilasciatoDa', 'enteRilascio', 'nazionalitaRilascio',
+    'comuneRilascio', 'provinciaRilascioSigla', 'provinciaRilascio', 'dataRilascio', 'dataScadenza'];
+  const K_DOC_SITO = 'crDocumentoScelto';
+  function documentoScelto() { try { return sessionStorage.getItem(K_DOC_SITO) || ''; } catch (_) { return ''; } }
+  function famigliaDoc(t) {
+    const n = norm(t || '');
+    return /patente/.test(n) ? 'patente' : /passaport/.test(n) ? 'passaporto' : /carta|identit|cie|\bci\b/.test(n) ? 'carta' : '';
+  }
+  /** Tipi di documento offerti dalla tendina del sito (se c'è e si riesce a leggerla). */
+  function tipiAccettati(fields) {
+    for (const m of matchFields(fields)) {
+      if (m.def.key !== 'tipoDocumento') continue;
+      const el = m.d.el;
+      let voci = [];
+      if (el.tagName === 'SELECT') voci = [...el.options].map((o) => o.textContent);
+      else if (el.type === 'radio') voci = [...el.getRootNode().querySelectorAll(`input[type="radio"][name="${CSS.escape(el.name || '')}"]`)].map((r) => labelTextFor(r));
+      const fam = new Set(voci.map(famigliaDoc).filter(Boolean));
+      if (fam.size) return fam;
+    }
+    return null;
+  }
+  /** Mette nel profilo (solo per questa compilazione) i dati del documento giusto per il sito. */
+  function applicaDocumento(profile, fields) {
+    const docs = Array.isArray(profile.documenti) ? profile.documenti.filter((d) => d && (d.numeroDocumento || d.tipoDocumento)) : [];
+    if (docs.length < 2) return;
+    const attivo = docs[Math.min(Math.max(0, profile.documentoAttivo | 0), docs.length - 1)];
+    let scelto = docs.find((d) => d.id && d.id === documentoScelto());
+    if (!scelto) {
+      const ok = tipiAccettati(fields);
+      if (!ok || ok.has(famigliaDoc(attivo.tipoDocumento))) return;
+      // fra quelli accettati, quello che scade più tardi
+      const scad = (d) => { const m = String(d.dataScadenza || '').match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/); return m ? m[3] + m[2].padStart(2, '0') + m[1].padStart(2, '0') : '0'; };
+      scelto = docs.filter((d) => ok.has(famigliaDoc(d.tipoDocumento))).sort((a, b) => scad(b).localeCompare(scad(a)))[0];
+      if (!scelto) return;
+      try { if (scelto !== attivo && scelto.id) sessionStorage.setItem(K_DOC_SITO, scelto.id); } catch (_) {}
+      REPORT.note.push(`il sito non accetta «${attivo.tipoDocumento || 'documento attivo'}»: uso «${scelto.tipoDocumento}»`);
+      window.__crFotoDoc = null;
+    }
+    if (scelto === attivo) return;
+    for (const k of CAMPI_DOC) profile[k] = scelto[k] || '';
+  }
+
+  /** Unisce i documenti letti da una pagina (es. scheda BetTools) a quelli del profilo. */
+  function unisciDocumenti(profilo, letti) {
+    const docs = Array.isArray(profilo.documenti) && profilo.documenti.length ? profilo.documenti.map((d) => ({ ...d }))
+      : (profilo.numeroDocumento || profilo.tipoDocumento ? [Object.fromEntries(CAMPI_DOC.map((k) => [k, profilo[k] || '']))] : []);
+    docs.forEach((d) => { if (!d.id) d.id = 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); });
+    for (const n of letti || []) {
+      const uguale = docs.find((d) => d.numeroDocumento && norm(d.numeroDocumento) === norm(n.numeroDocumento || ''));
+      if (uguale) { for (const k of CAMPI_DOC) if (n[k]) uguale[k] = n[k]; }
+      else docs.push({ id: 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), ...n });
+    }
+    return docs;
+  }
+
   /** App Android: foto letta a blocchi dal lato nativo, convertita in byte un blocco alla volta. */
   function fotoDaApp(lato) {
     try {
@@ -1799,14 +1875,18 @@
 
   async function fotoDocumento() {
     if (window.__crFotoDoc) return window.__crFotoDoc;
-    const fApp = fotoDaApp('fronte');
+    // Documento diverso da quello attivo scelto per questo sito: le sue foto stanno nell'archivio
+    const altro = documentoScelto();
+    const pre = altro ? altro + ':' : '';
+    const fApp = fotoDaApp(pre + 'fronte');
     if (fApp !== undefined) {
-      const rApp = fotoDaApp('retro');
+      const rApp = fotoDaApp(pre + 'retro');
       if (rApp !== undefined) { window.__crFotoDoc = { fronte: fApp, retro: rApp }; return window.__crFotoDoc; }
     }
     let res = await chrome.storage.local.get(DOCS_KEY);
     let docs = res[DOCS_KEY] || {};
     res = null;
+    if (altro) docs = (docs.archivio && docs.archivio[altro]) || {};
     const fronte = docs.fronte ? await dataUrlToFile(docs.fronte) : null;
     const retro = docs.retro ? await dataUrlToFile(docs.retro) : null;
     docs = null;   // via le stringhe base64: restano solo i File (binari, metà memoria)
@@ -2747,7 +2827,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.106'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.107'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   /** Oggetti comuni, senza accenti né apostrofi (alcuni siti li rifiutano), da 4 a 11 lettere. */
@@ -2944,6 +3024,7 @@
 
     try { etichettePassoUnico(); } catch (e) { segnala('etichette passo unico', e); }
     const fields = collectFields();
+    try { applicaDocumento(profile, fields); } catch (e) { segnala('scelta documento', e); }
     const plan = planFill(fields, profile);
     const usesCreds = plan.some((p) => ['username', 'password', 'passwordConferma'].includes(p.def.key));
 
@@ -3986,7 +4067,9 @@
       el.__crToccato = true;   // una volta sola: se l'utente lo svuota, resta a lui
       await enrichProvinces(profile);
       // Riconoscimento sull'intera pagina (come «Compila»): il contesto conta (conferma email, date a pezzi…)
-      const item = planFill(collectFields(), profile).find((m) => m.d && m.d.el === el && !ESCLUSI_TOCCO.includes(m.def.key));
+      const tutti = collectFields();
+      try { applicaDocumento(profile, tutti); } catch (_) {}
+      const item = planFill(tutti, profile).find((m) => m.d && m.d.el === el && !ESCLUSI_TOCCO.includes(m.def.key));
       if (!item) return;
       window.__crStop = false;
       fase(`al tocco: ${item.def.key}`);
@@ -4374,7 +4457,14 @@
         const n = Object.keys(dati).length;
         if (!n) return void showTextPanel('Nessun dato riconosciuto in questa pagina.');
         const res = await chrome.storage.local.get(STORAGE_KEY);
-        const profilo = { ...(res[STORAGE_KEY] || {}), ...dati };
+        const prima = res[STORAGE_KEY] || {};
+        const letti = dati.__documenti; delete dati.__documenti;
+        const profilo = { ...prima, ...dati };
+        if (letti || prima.documenti) {
+          profilo.documenti = unisciDocumenti(prima, letti || (dati.numeroDocumento ? [Object.fromEntries(CAMPI_DOC.map((k) => [k, dati[k] || '']))] : []));
+          const i = profilo.documenti.findIndex((d) => d.numeroDocumento && d.numeroDocumento === profilo.numeroDocumento);
+          if (i >= 0) profilo.documentoAttivo = i;
+        }
         await chrome.storage.local.set({ [STORAGE_KEY]: profilo });
         showTextPanel(`Importati ${n} dati nel profilo:\n\n` + JSON.stringify(dati, null, 2));
         return;
