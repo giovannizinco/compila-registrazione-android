@@ -1080,7 +1080,7 @@
 
   /**
    * debug = rapporto di ogni passo (Modalità debug nel Profilo): parte anche senza errori e anche
-   * con le segnalazioni spente, al massimo 80 al giorno. Sempre anonimo come le segnalazioni.
+   * con le segnalazioni spente, al massimo 400 al giorno. Sempre anonimo come le segnalazioni.
    */
   async function inviaSegnalazione(tipo, riepilogo, debug = false) {
     try {
@@ -1093,7 +1093,7 @@
       const inviate = Object.fromEntries(Object.entries(st[K_SEGNALATE] || {}).filter(([, d]) => d === oggi));
       if (debug) {
         // ogni passo è un rapporto a sé; tetto giornaliero per non riempire il foglio
-        if (Object.keys(inviate).filter((k) => k.startsWith('debug|')).length >= 80) return;
+        if (Object.keys(inviate).filter((k) => k.startsWith('debug|')).length >= 400) return;
         inviate[`debug|${Date.now()}`] = oggi;
       } else {
         // lo stesso problema sullo stesso sito parte una volta al giorno
@@ -2747,7 +2747,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.101'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.102'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   /** Oggetti comuni, senza accenti né apostrofi (alcuni siti li rifiutano), da 4 a 11 lettere. */
