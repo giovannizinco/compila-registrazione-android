@@ -35,11 +35,18 @@ jobs:
         run: |
           if [ -z "$KEY" ]; then
             echo "::error::Manca il segreto DEBUG_KEYSTORE_B64 (la chiave di firma del Mac). Senza, l'APK non si installerebbe sopra quello vecchio."
+            echo "segreto DEBUG_KEYSTORE_B64 mancante" > "$RUNNER_TEMP/motivo"
             exit 1
           fi
-          mkdir -p ~/.android
-          echo "$KEY" | base64 -d > ~/.android/debug.keystore
-          keytool -list -keystore ~/.android/debug.keystore -storepass android >/dev/null
+          echo "$KEY" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/cr.keystore"
+          IMPRONTA=$(keytool -list -v -keystore "$RUNNER_TEMP/cr.keystore" -storepass android | grep -m1 'SHA256:' | sed 's/.*SHA256: *//; s/://g' | tr 'A-F' 'a-f')
+          echo "Chiave nel segreto: $IMPRONTA"
+          if [ "$IMPRONTA" != "10a24f4c66dd6926c933389e497d0007d31afc07db9a699601235ccd26ba250d" ]; then
+            echo "::error::Il segreto DEBUG_KEYSTORE_B64 non contiene la chiave del Mac (~/.android/debug.keystore)."
+            echo "segreto con chiave diversa: $IMPRONTA" > "$RUNNER_TEMP/motivo"
+            exit 1
+          fi
+          echo "CR_KEYSTORE=$RUNNER_TEMP/cr.keystore" >> "$GITHUB_ENV"
 
       - name: Motore e popup allineati all'estensione
         run: |
@@ -69,6 +76,7 @@ jobs:
           echo "Firma trovata: $TROVATA"
           if [ "$TROVATA" != "$ATTESA" ]; then
             echo "::error::La chiave nel segreto DEBUG_KEYSTORE_B64 non è quella del Mac (firma diversa): APK non pubblicato."
+            echo "APK firmato con chiave diversa: $TROVATA" > "$RUNNER_TEMP/motivo"
             exit 1
           fi
 
@@ -79,8 +87,19 @@ jobs:
           cp android/app/build/outputs/apk/debug/app-debug.apk apk/CompilaRegistrazione.apk
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add apk/CompilaRegistrazione.apk android/app/src/main/assets
+          printf '%s\n' "$(date -u '+%Y-%m-%d %H:%M UTC') — APK $VER compilato e pubblicato" > apk/STATO-COMPILAZIONE.txt
+          git add apk/CompilaRegistrazione.apk apk/STATO-COMPILAZIONE.txt android/app/src/main/assets
           if git diff --cached --quiet; then echo "Niente da aggiornare"; exit 0; fi
           git commit -m "APK $VER compilato automaticamente"
           git pull --rebase origin main
           git push origin HEAD:main
+
+      - name: In caso di errore, lascia il motivo in apk/STATO-COMPILAZIONE.txt
+        if: failure()
+        run: |
+          MOTIVO=$(cat "$RUNNER_TEMP/motivo" 2>/dev/null || echo "errore di compilazione (vedi Actions)")
+          git fetch origin main && git reset --hard origin/main
+          printf '%s\n%s\n' "$(date -u '+%Y-%m-%d %H:%M UTC') — compilazione NON riuscita" "$MOTIVO" > apk/STATO-COMPILAZIONE.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add apk/STATO-COMPILAZIONE.txt && git commit -m "Compilazione APK non riuscita" && git push origin HEAD:main || true

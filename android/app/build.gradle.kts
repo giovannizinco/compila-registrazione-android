@@ -15,6 +15,19 @@ android {
         versionName = "1.9.94"
     }
 
+    // Su GitHub (compilazione automatica) la chiave del Mac arriva da CR_KEYSTORE: così l'APK ha
+    // la stessa firma delle versioni già installate. Sul Mac la variabile non c'è e non cambia nulla.
+    signingConfigs {
+        getByName("debug") {
+            System.getenv("CR_KEYSTORE")?.takeIf { it.isNotBlank() }?.let {
+                storeFile = file(it)
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
