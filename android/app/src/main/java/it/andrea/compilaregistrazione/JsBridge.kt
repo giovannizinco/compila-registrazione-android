@@ -220,6 +220,7 @@ class JsBridge(private val ctx: Context) {
     fun fase(testo: String) {
         ultimaFase = testo.take(160)
         faseQuando = System.currentTimeMillis()
+        notificaAttivita(testo)
     }
 
     companion object {
@@ -227,6 +228,15 @@ class JsBridge(private val ctx: Context) {
         const val CAMPO = "entry.1781565148"
         @Volatile var ultimaFase: String = ""
         @Volatile var faseQuando: Long = 0L
+        /** Avvisato quando il motore inizia o finisce di compilare (per mostrare o nascondere ■). */
+        @Volatile var alCambioAttivita: ((Boolean) -> Unit)? = null
+        fun notificaAttivita(testo: String) {
+            val cb = alCambioAttivita ?: return
+            when {
+                testo.startsWith("avvio compilazione") -> cb(true)
+                testo.startsWith("fine compilazione") -> cb(false)
+            }
+        }
 
         fun invia(ctx: Context, url: String, dati: String) {
             if (!Regex("^https://docs\\.google\\.com/forms/d/e/[\\w-]+/formResponse$").matches(url)) return

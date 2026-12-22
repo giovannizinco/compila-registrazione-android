@@ -751,3 +751,100 @@ $('meseNascita').addEventListener('input', () => {
 
 load();
 loadDocs();
+
+/* ------------------------------------------------------------------ */
+/*  App (telefono): sezioni a scheda che si aprono e chiudono, icone,   */
+/*  contatore dei campi compilati e barra rapida per saltare in giro.   */
+/* ------------------------------------------------------------------ */
+(function sezioniMobile() {
+  if (!document.documentElement.classList.contains('mobile')) return;
+  const ICONE = [
+    [/bettools|da registrare/i, '📋'], [/anagrafica/i, '👤'], [/nascita/i, '🎂'], [/residenza/i, '🏠'],
+    [/documento d/i, '🪪'], [/contatti/i, '📞'], [/immagini/i, '📷'], [/credenziali/i, '🔑'], [/registrazioni salvate/i, '🗂️']
+  ];
+  const BREVI = [
+    [/bettools|da registrare/i, 'BetTools'], [/anagrafica/i, 'Anagrafica'], [/nascita/i, 'Nascita'], [/residenza/i, 'Residenza'],
+    [/documento d/i, 'Documento'], [/contatti/i, 'Contatti e opzioni'], [/immagini/i, 'Foto'], [/credenziali/i, 'Credenziali'], [/registrazioni salvate/i, 'Storico']
+  ];
+  const trova = (lista, t) => (lista.find(([rx]) => rx.test(t)) || [null, ''])[1];
+  const sezioni = [...document.querySelectorAll('fieldset')].filter((f) => f.querySelector(':scope > legend'));
+  if (!sezioni.length) return;
+
+  const css = document.createElement('style');
+  css.textContent = `
+    .cr-rapida { position: sticky; top: 0; z-index: 50; display: flex; gap: 8px; overflow-x: auto; padding: 10px 2px;
+      margin: 0 -12px 10px; padding-left: 12px; padding-right: 12px; background: rgba(243,244,250,.96);
+      backdrop-filter: blur(6px); scrollbar-width: none; }
+    .cr-rapida::-webkit-scrollbar { display: none; }
+    .cr-rapida button { flex: 0 0 auto !important; min-height: 36px !important; padding: 6px 12px !important;
+      border-radius: 999px !important; font-size: 13px !important; background: #fff; color: #312E81;
+      border: 1px solid #E0E3F5; box-shadow: 0 1px 2px rgba(22,26,43,.06); white-space: nowrap; }
+    .cr-rapida button.cr-ok { border-color: #A7F3D0; }
+    fieldset.cr-sez > legend { display: flex; align-items: center; gap: 8px; width: 100%; cursor: pointer;
+      font-size: 16px; font-weight: 700; padding: 2px 0; user-select: none; }
+    fieldset.cr-sez > legend .cr-ico { font-size: 20px; }
+    fieldset.cr-sez > legend .cr-conta { margin-left: auto; font-size: 12px; font-weight: 600; padding: 3px 9px;
+      border-radius: 999px; background: #EEF0FF; color: #4338CA; }
+    fieldset.cr-sez > legend .cr-conta.cr-ok { background: #DCFCE7; color: #166534; }
+    fieldset.cr-sez > legend .cr-freccia { transition: transform .2s; color: #6B7088; font-size: 14px; }
+    fieldset.cr-sez.cr-chiusa > legend .cr-freccia { transform: rotate(-90deg); }
+    fieldset.cr-sez.cr-chiusa > :not(legend) { display: none !important; }
+    fieldset.cr-sez.cr-chiusa { padding-bottom: 10px !important; }
+    fieldset.cr-sez { scroll-margin-top: 64px; transition: box-shadow .2s; }
+    fieldset.cr-sez.cr-lampo { box-shadow: 0 0 0 3px rgba(79,70,229,.35); }
+    .docscelta { flex-wrap: nowrap !important; }
+    .docscelta select { flex: 1 1 auto !important; min-width: 0 !important; }
+    .docscelta button { flex: 0 0 52px !important; min-width: 52px !important; padding: 0 !important; font-size: 18px !important; }
+  `;
+  document.head.appendChild(css);
+
+  const barra = document.createElement('div');
+  barra.className = 'cr-rapida';
+  const hero = document.querySelector('.cr-hero');
+  (hero ? hero.after.bind(hero) : (n) => document.body.prepend(n))(barra);
+
+  const campiDi = (f) => [...f.querySelectorAll('input, select, textarea')].filter((el) =>
+    !['hidden', 'file', 'checkbox', 'radio', 'button', 'submit'].includes(el.type) && !el.closest('.solo-app') && el.id !== 'docScelta' && !el.closest('#pasteBox'));
+
+  sezioni.forEach((f, i) => {
+    const legend = f.querySelector(':scope > legend');
+    const testo = legend.textContent.trim();
+    f.classList.add('cr-sez');
+    if (!f.id) f.id = 'cr-sez-' + i;
+    legend.innerHTML = '';
+    const ico = document.createElement('span'); ico.className = 'cr-ico'; ico.textContent = trova(ICONE, testo) || '•';
+    const tit = document.createElement('span'); tit.textContent = testo;
+    const conta = document.createElement('span'); conta.className = 'cr-conta';
+    const freccia = document.createElement('span'); freccia.className = 'cr-freccia'; freccia.textContent = '▾';
+    legend.append(ico, tit, conta, freccia);
+    // aperte all'inizio: solo le prime sezioni dei dati; le altre si aprono toccandole
+    if (!/anagrafica|bettools|da registrare/i.test(testo)) f.classList.add('cr-chiusa');
+    legend.addEventListener('click', () => f.classList.toggle('cr-chiusa'));
+
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.textContent = `${trova(ICONE, testo) || ''} ${trova(BREVI, testo) || testo}`.trim();
+    chip.addEventListener('click', () => {
+      f.classList.remove('cr-chiusa');
+      f.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      f.classList.add('cr-lampo'); setTimeout(() => f.classList.remove('cr-lampo'), 900);
+    });
+    barra.appendChild(chip);
+    f.__crConta = conta; f.__crChip = chip;
+  });
+
+  function aggiornaConteggi() {
+    for (const f of sezioni) {
+      const campi = campiDi(f);
+      if (!campi.length) { f.__crConta.style.display = 'none'; continue; }
+      const pieni = campi.filter((el) => String(el.value || '').trim()).length;
+      f.__crConta.textContent = pieni === campi.length ? '✓ completo' : `${pieni}/${campi.length}`;
+      f.__crConta.classList.toggle('cr-ok', pieni === campi.length);
+      f.__crChip.classList.toggle('cr-ok', pieni === campi.length);
+    }
+  }
+  document.addEventListener('input', aggiornaConteggi, true);
+  document.addEventListener('change', aggiornaConteggi, true);
+  // i dati arrivano dall'archivio un attimo dopo: si ricontano qualche volta
+  [300, 1000, 2500].forEach((ms) => setTimeout(aggiornaConteggi, ms));
+})();

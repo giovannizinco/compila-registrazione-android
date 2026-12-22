@@ -151,60 +151,36 @@ class GeckoActivity : AppCompatActivity() {
     /*  Schermata: barra dell'indirizzo, pagina, barra in basso            */
     /* ------------------------------------------------------------------ */
 
+    /** Stessa grafica del browser con la WebView (activity_main): cambia solo il motore. */
     private fun costruisciSchermata() {
-        val dp = resources.displayMetrics.density
-        val radice = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.WHITE) }
+        setContentView(R.layout.activity_main)
+        urlBar = findViewById(R.id.urlBar)
+        progress = findViewById(R.id.progress)
+        view = GeckoView(this)
+        findViewById<android.widget.FrameLayout>(R.id.schede).addView(view,
+            android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        val alto = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding((6 * dp).toInt(), (6 * dp).toInt(), (6 * dp).toInt(), (6 * dp).toInt())
-        }
-        val indietro = Button(this).apply { text = "‹"; textSize = 20f; setOnClickListener { if (puoTornare) session.goBack() } }
-        urlBar = EditText(this).apply {
-            isSingleLine = true
-            textSize = 14f
-            hint = "Cerca o scrivi un indirizzo"
-            imeOptions = EditorInfo.IME_ACTION_GO
-            setOnEditorActionListener { _, _, _ -> vai(text.toString()); true }
-        }
-        val ricarica = Button(this).apply { text = "↻"; textSize = 18f; setOnClickListener { session.reload() } }
-        val etichetta = Button(this).apply {
-            text = "🦊"; textSize = 16f
+        urlBar.setOnEditorActionListener { _, _, _ -> vai(urlBar.text.toString()); true }
+        findViewById<android.widget.ImageButton>(R.id.btnBack).setOnClickListener { if (puoTornare) session.goBack() }
+        findViewById<android.widget.ImageButton>(R.id.btnReload).setOnClickListener { session.reload() }
+        // al posto del contatore delle schede: la volpe (motore Firefox, una scheda sola)
+        findViewById<android.widget.TextView>(R.id.btnTabs).apply {
+            text = "🦊"; textSize = 15f; background = null
             setOnClickListener {
-                Toast.makeText(this@GeckoActivity, "Motore Firefox attivo. Si cambia dal Profilo (Motore del browser).", Toast.LENGTH_LONG).show()
+                AlertDialog.Builder(this@GeckoActivity)
+                    .setTitle("Motore Firefox")
+                    .setMessage("Stai usando il motore di Firefox (GeckoView), con una scheda sola per tenere bassa la memoria.\n\nPer tornare al motore di serie (Chrome) apri il Profilo e cambia «Motore del browser».")
+                    .setPositiveButton("Apri il Profilo") { _, _ -> startActivity(Intent(this@GeckoActivity, ProfileActivity::class.java)) }
+                    .setNegativeButton("Chiudi", null).show()
             }
         }
-        alto.addView(indietro, LinearLayout.LayoutParams((44 * dp).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT))
-        alto.addView(urlBar, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        alto.addView(ricarica, LinearLayout.LayoutParams((44 * dp).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT))
-        alto.addView(etichetta, LinearLayout.LayoutParams((44 * dp).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT))
-
-        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; visibility = View.GONE }
-        view = GeckoView(this)
-
-        val basso = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding((8 * dp).toInt(), (6 * dp).toInt(), (8 * dp).toInt(), (8 * dp).toInt())
-        }
-        fun bottone(testo: String, colore: Int, azione: () -> Unit) = Button(this).apply {
-            text = testo; isAllCaps = false; setTextColor(Color.WHITE); setBackgroundColor(colore); setOnClickListener { azione() }
-        }
-        val compila = bottone("⚡ Compila", 0xFF4F46E5.toInt()) { comando("run") }
-        val stop = bottone("■", 0xFFDC2626.toInt()) { comando("stop") }
-        val dati = bottone("Dati", 0xFF0F766E.toInt()) { comando("importa") }
-        val profilo = bottone("Profilo", 0xFF334155.toInt()) { startActivity(Intent(this, ProfileActivity::class.java)) }
-        val lp = { peso: Float -> LinearLayout.LayoutParams(0, (48 * dp).toInt(), peso).apply { marginEnd = (6 * dp).toInt() } }
-        basso.addView(compila, lp(2f))
-        basso.addView(stop, lp(0.7f))
-        basso.addView(dati, lp(1f))
-        basso.addView(profilo, lp(1f))
-
-        radice.addView(alto, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        radice.addView(progress, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (3 * dp).toInt()))
-        radice.addView(view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        radice.addView(basso, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        setContentView(radice)
+        findViewById<Button>(R.id.btnFill).setOnClickListener { comando("run") }
+        val stop = findViewById<Button>(R.id.btnStop)
+        stop.visibility = View.GONE
+        stop.setOnClickListener { comando("stop"); Grafica.mostraStop(stop, false) }
+        JsBridge.alCambioAttivita = { attivo -> runOnUiThread { Grafica.mostraStop(stop, attivo) } }
+        findViewById<Button>(R.id.btnImport).setOnClickListener { comando("importa") }
+        findViewById<Button>(R.id.btnProfile).setOnClickListener { startActivity(Intent(this, ProfileActivity::class.java)) }
     }
 
     private fun vai(testo: String) {
@@ -256,7 +232,12 @@ class GeckoActivity : AppCompatActivity() {
                     Store.removeKeys(this@GeckoActivity, (m.optJSONArray("keys") ?: JSONArray()).toString())
                     GeckoResult.fromValue(JSONObject().put("ok", true))
                 }
-                "fase" -> { JsBridge.ultimaFase = m.optString("t").take(160); JsBridge.faseQuando = System.currentTimeMillis(); GeckoResult.fromValue(JSONObject()) }
+                "fase" -> {
+                    val t = m.optString("t")
+                    JsBridge.ultimaFase = t.take(160); JsBridge.faseQuando = System.currentTimeMillis()
+                    JsBridge.notificaAttivita(t)
+                    GeckoResult.fromValue(JSONObject())
+                }
                 "log" -> { Diagnostica.aggiungi(this@GeckoActivity, m.optString("t")); GeckoResult.fromValue(JSONObject()) }
                 "problema" -> {
                     val t = m.optString("t")

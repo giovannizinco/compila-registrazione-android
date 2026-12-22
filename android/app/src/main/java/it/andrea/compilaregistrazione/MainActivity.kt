@@ -105,9 +105,14 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, ProfileActivity::class.java))
         }
         findViewById<Button>(R.id.btnFill).setOnClickListener { compila() }
-        findViewById<Button>(R.id.btnStop).setOnClickListener {
+        val stop = findViewById<Button>(R.id.btnStop)
+        stop.setOnClickListener {
             web.evaluateJavascript("document.dispatchEvent(new CustomEvent('cr-autofill-cmd',{detail:'stop'}))", null)
+            Grafica.mostraStop(stop, false)
         }
+        // ■ solo mentre il motore lavora: «Compila» ha tutto lo spazio il resto del tempo
+        stop.visibility = View.GONE
+        JsBridge.alCambioAttivita = { attivo -> runOnUiThread { Grafica.mostraStop(stop, attivo) } }
         findViewById<Button>(R.id.btnImport).setOnClickListener { importaDallaPagina() }
         // Tenendo premuto ⚡ si apre il registro dei problemi
         findViewById<Button>(R.id.btnFill).setOnLongClickListener { mostraDiagnostica(); true }
@@ -260,49 +265,19 @@ class MainActivity : AppCompatActivity() {
         contatore.text = if (schede.size > 99) ":D" else schede.size.toString()
     }
 
-    /** Elenco delle schede, come la panoramica di Chrome: tocca per aprire, ✕ per chiudere. */
+    /** Pannello delle schede che sale dal basso: tocca per aprire, ✕ per chiudere. */
     private fun mostraSchede() {
-        val lista = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 8, 24, 8) }
-        var dialogo: AlertDialog? = null
-        schede.forEachIndexed { i, w ->
-            val riga = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(0, 12, 0, 12)
-                if (i == attiva) setBackgroundColor(0xFFE0E7FF.toInt())
-            }
-            val testo = TextView(this).apply {
+        Grafica.pannelloSchede(this,
+            schede.mapIndexed { i, w ->
                 val dorme = w in addormentate
-                val titolo = (if (dorme) titoliAddormentate[w] else w.title)?.takeIf { it.isNotBlank() } ?: "Nuova scheda"
-                val host = (urlDi(w)?.let { Uri.parse(it).host } ?: "") + if (dorme) "  · in pausa" else ""
-                text = "$titolo\n$host"
-                textSize = 14f
-                maxLines = 2
-                setPadding(16, 0, 16, 0)
-                setOnClickListener { mostra(i); dialogo?.dismiss() }
-            }
-            val chiudi = Button(this).apply {
-                text = "✕"
-                setOnClickListener { chiudiScheda(w); dialogo?.dismiss(); if (schede.size > 1) mostraSchede() }
-            }
-            riga.addView(testo, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            riga.addView(chiudi, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            lista.addView(riga)
-        }
-        if (schede.size > 1) {
-            val tieni = Button(this).apply {
-                text = "Tieni solo la scheda attuale"
-                isAllCaps = false
-                setOnClickListener { chiudiTutte(tieniAttiva = true); dialogo?.dismiss() }
-            }
-            lista.addView(tieni, 0, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        }
-        dialogo = AlertDialog.Builder(this)
-            .setTitle("Schede aperte: ${schede.size}")
-            .setView(ScrollView(this).apply { addView(lista) })
-            .setPositiveButton("＋ Nuova scheda") { _, _ -> nuovaScheda() }
-            .setNeutralButton("Chiudi tutte") { _, _ -> chiudiTutte(tieniAttiva = false) }
-            .setNegativeButton("Annulla", null)
-            .show()
+                Grafica.Scheda((if (dorme) titoliAddormentate[w] else w.title) ?: "", urlDi(w), i == attiva, dorme)
+            },
+            apri = { i -> if (i in schede.indices) mostra(i) },
+            chiudi = { i -> schede.getOrNull(i)?.let { chiudiScheda(it); if (schede.size > 1) mostraSchede() } },
+            nuova = { nuovaScheda() },
+            tieniSolo = { chiudiTutte(tieniAttiva = true) },
+            chiudiTutte = { chiudiTutte(tieniAttiva = false) },
+        )
     }
 
     /**
