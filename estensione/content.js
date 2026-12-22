@@ -2739,7 +2739,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.98'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.99'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   /** Oggetti comuni, senza accenti né apostrofi (alcuni siti li rifiutano), da 4 a 11 lettere. */
@@ -3946,12 +3946,51 @@
     } catch (_) {}
     // Stop visibile per tutta la durata, da qualunque parte parta (pulsante, popup, app)
     window.__crStop = false;
+    window.__crInCorso = true;
     fase('avvio compilazione');
     const st = window.top === window && document.getElementById('cr-autofill-stop');
     if (st) st.classList.add('cr-vis');
     try { return await ((auto && window.top === window) ? runWizard() : run()); }
-    finally { if (st) st.classList.remove('cr-vis'); fase('fine compilazione'); }
+    finally { window.__crInCorso = false; if (st) st.classList.remove('cr-vis'); fase('fine compilazione'); }
   }
+
+  /* ------------------------------------------------------------------ */
+  /*  Compila al tocco: tocchi una casella vuota e si riempie solo quella  */
+  /* ------------------------------------------------------------------ */
+  // Nome utente e password restano alla compilazione completa: lì si generano e si salvano
+  // nello storico; qui si rischierebbe una password non registrata da nessuna parte.
+  const ESCLUSI_TOCCO = ['username', 'password', 'passwordConferma'];
+  async function compilaAlTocco(ev) {
+    try {
+      const el = ev.target;
+      if (!el || !el.tagName || window.__crInCorso || window.__crToccoInCorso) return;
+      if (el.closest && el.closest('#cr-autofill-btn, #cr-autofill-toast, #cr-autofill-stop')) return;
+      if (!/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) return;
+      if (/^(file|checkbox|radio|submit|button|hidden|image|reset|range|color)$/i.test(el.type || '')) return;
+      if (el.__crToccato || !campoVuoto(el)) return;
+      // Solo se l'ha toccata l'utente: il fuoco automatico del sito al caricamento non conta
+      if (Date.now() - ultimoTocco.t > 1500 || !(ultimoTocco.el === el || (ultimoTocco.el && ultimoTocco.el.contains && ultimoTocco.el.contains(el)) || (el.labels && [...el.labels].includes(ultimoTocco.el)))) return;
+      const res = await chrome.storage.local.get(STORAGE_KEY);
+      const profile = res[STORAGE_KEY];
+      if (!profile || !flagOn(profile, 'compilaAlTocco')) return;
+      window.__crToccoInCorso = true;
+      el.__crToccato = true;   // una volta sola: se l'utente lo svuota, resta a lui
+      await enrichProvinces(profile);
+      // Riconoscimento sull'intera pagina (come «Compila»): il contesto conta (conferma email, date a pezzi…)
+      const item = planFill(collectFields(), profile).find((m) => m.d && m.d.el === el && !ESCLUSI_TOCCO.includes(m.def.key));
+      if (!item) return;
+      window.__crStop = false;
+      fase(`al tocco: ${item.def.key}`);
+      await fillOne(item);
+    } catch (e) { segnala('compila al tocco', e); }
+    finally { window.__crToccoInCorso = false; }
+  }
+  const ultimoTocco = { t: 0, el: null };
+  document.addEventListener('pointerdown', (ev) => {
+    ultimoTocco.t = Date.now();
+    ultimoTocco.el = ev.target && ev.target.closest ? (ev.target.closest('label') || ev.target) : ev.target;
+  }, true);
+  document.addEventListener('focusin', compilaAlTocco, true);
 
   async function runWizard(maxPassi = 12) {
     let filled = 0, passi = 0, motivo = '', ultimo = {}, schedeOk = 0;

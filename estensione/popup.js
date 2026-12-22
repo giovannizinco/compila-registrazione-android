@@ -16,7 +16,7 @@ const FIELDS = [
   'telefono', 'email', 'professione',
   'nickBase', 'nickStyle', 'pwdLength', 'rispostaSegreta', 'limiteDeposito', 'periodicitaLimite'
 ];
-const CHECKBOXES = ['reusePerSite', 'pepNo', 'consensiObbligatori', 'consensiMarketing', 'avanzamentoAuto', 'segnalazioni', 'debugPassi'];
+const CHECKBOXES = ['reusePerSite', 'pepNo', 'consensiObbligatori', 'consensiMarketing', 'avanzamentoAuto', 'segnalazioni', 'debugPassi', 'compilaAlTocco'];
 const HISTORY_KEY = 'autofillRegistrations';
 
 /** Normalizza una data scritta a mano in "gg/mm/aaaa" (accetta anche "5-3-2021", "05.03.2021"). */
