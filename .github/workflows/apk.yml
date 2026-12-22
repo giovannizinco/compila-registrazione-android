@@ -1,0 +1,73 @@
+# Compila l'APK da solo a ogni modifica e lo rimette in apk/CompilaRegistrazione.apk
+# (stesso link di sempre). Niente Mac, niente Terminale.
+#
+# Firma: usa la STESSA chiave del Mac, salvata come segreto DEBUG_KEYSTORE_B64
+# (base64 di ~/.android/debug.keystore). Così l'aggiornamento si installa sopra
+# la versione vecchia senza perdere i dati. Senza il segreto non compila.
+name: Compila APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - 'estensione/**'
+      - '.github/workflows/apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apk
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Controllo della chiave di firma
+        env:
+          KEY: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::Manca il segreto DEBUG_KEYSTORE_B64 (la chiave di firma del Mac). Senza, l'APK non si installerebbe sopra quello vecchio."
+            exit 1
+          fi
+          mkdir -p ~/.android
+          echo "$KEY" | base64 -d > ~/.android/debug.keystore
+          keytool -list -keystore ~/.android/debug.keystore -storepass android >/dev/null
+
+      - name: Motore e popup allineati all'estensione
+        run: |
+          for f in content.js styles.css popup.js bettools.js; do
+            [ -f "estensione/$f" ] && cp "estensione/$f" "android/app/src/main/assets/$f"
+          done
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Compila
+        working-directory: android
+        run: gradle --no-daemon assembleDebug
+
+      - name: Aggiorna apk/CompilaRegistrazione.apk
+        run: |
+          VER=$(grep -o 'versionName = "[^"]*"' android/app/build.gradle.kts | cut -d'"' -f2)
+          mkdir -p apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk apk/CompilaRegistrazione.apk
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add apk/CompilaRegistrazione.apk android/app/src/main/assets
+          if git diff --cached --quiet; then echo "Niente da aggiornare"; exit 0; fi
+          git commit -m "APK $VER compilato automaticamente"
+          git pull --rebase origin main
+          git push origin HEAD:main
