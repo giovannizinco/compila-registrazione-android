@@ -1,6 +1,7 @@
 package it.andrea.compilaregistrazione
 
 import android.content.Context
+import org.json.JSONObject
 import android.webkit.JavascriptInterface
 import android.widget.Toast
 import android.os.Handler
@@ -137,6 +138,35 @@ class JsBridge(private val ctx: Context) {
     /** Segnalazione anonima degli errori: POST al Modulo Google (solo quell'indirizzo), in background. */
     @JavascriptInterface
     fun inviaSegnalazione(url: String, dati: String) = invia(ctx, url, dati)
+
+    /* ---------------- Foto del documento a pezzi ----------------
+     * La pagina riceve la foto a blocchi di base64 e li converte uno alla volta in byte: mai
+     * l'intera foto (5 MB di testo) in memoria nella pagina, che sul telefono si chiudeva. */
+    private var docB64: String? = null
+
+    /** Prepara la foto ("fronte"/"retro"): restituisce {name,type,len} o "" se non c'è. */
+    @JavascriptInterface
+    fun docInizio(lato: String): String = try {
+        val docs = JSONObject(Store.readKeys(ctx, "[\"autofillDocs\"]")).optJSONObject("autofillDocs")
+        val d = docs?.optJSONObject(lato)
+        val url = d?.optString("dataUrl").orEmpty()
+        val virgola = url.indexOf(',')
+        if (d == null || virgola < 0) { docB64 = null; "" } else {
+            val mime = Regex("^data:([^;,]+)").find(url)?.groupValues?.get(1) ?: d.optString("type", "application/octet-stream")
+            docB64 = url.substring(virgola + 1).replace(Regex("\\s"), "")
+            JSONObject().put("name", d.optString("name", "documento")).put("type", mime).put("len", docB64!!.length).toString()
+        }
+    } catch (e: Throwable) { docB64 = null; "" }
+
+    @JavascriptInterface
+    fun docPezzo(inizio: Int, lunghezza: Int): String {
+        val b = docB64 ?: return ""
+        if (inizio >= b.length) return ""
+        return b.substring(inizio, minOf(b.length, inizio + lunghezza))
+    }
+
+    @JavascriptInterface
+    fun docFine() { docB64 = null }
 
     /** Ultima cosa che il motore stava facendo (solo il nome del passo/campo, mai valori). */
     @JavascriptInterface

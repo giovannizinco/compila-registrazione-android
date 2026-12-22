@@ -1766,8 +1766,36 @@
    * qualche MB l'una e sul telefono caricarle a ogni compilazione (e a ogni step) faceva
    * chiudere la pagina per mancanza di memoria.
    */
+  /** App Android: foto letta a blocchi dal lato nativo, convertita in byte un blocco alla volta. */
+  function fotoDaApp(lato) {
+    try {
+      if (typeof CRBridge === 'undefined' || !CRBridge || !CRBridge.docInizio) return undefined;
+      const info = CRBridge.docInizio(lato);
+      if (!info) return null;
+      const { name, type, len } = JSON.parse(info);
+      const PEZZO = 256 * 1024;   // multiplo di 4: ogni blocco base64 si decodifica da solo
+      const parti = [];
+      for (let i = 0; i < len; i += PEZZO) {
+        const bin = atob(CRBridge.docPezzo(i, PEZZO));
+        const bytes = new Uint8Array(bin.length);
+        for (let k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
+        parti.push(bytes);
+      }
+      CRBridge.docFine();
+      return new File(parti, name || 'documento', { type: type || 'application/octet-stream', lastModified: Date.now() });
+    } catch (e) {
+      try { CRBridge.docFine(); } catch (_) {}
+      return undefined;   // si riprova con il metodo normale
+    }
+  }
+
   async function fotoDocumento() {
     if (window.__crFotoDoc) return window.__crFotoDoc;
+    const fApp = fotoDaApp('fronte');
+    if (fApp !== undefined) {
+      const rApp = fotoDaApp('retro');
+      if (rApp !== undefined) { window.__crFotoDoc = { fronte: fApp, retro: rApp }; return window.__crFotoDoc; }
+    }
     let res = await chrome.storage.local.get(DOCS_KEY);
     let docs = res[DOCS_KEY] || {};
     res = null;
@@ -2711,7 +2739,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.97'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.98'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   /** Oggetti comuni, senza accenti né apostrofi (alcuni siti li rifiutano), da 4 a 11 lettere. */
