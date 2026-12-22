@@ -153,10 +153,55 @@ class JsBridge(private val ctx: Context) {
         val virgola = url.indexOf(',')
         if (d == null || virgola < 0) { docB64 = null; "" } else {
             val mime = Regex("^data:([^;,]+)").find(url)?.groupValues?.get(1) ?: d.optString("type", "application/octet-stream")
-            docB64 = url.substring(virgola + 1).replace(Regex("\\s"), "")
-            JSONObject().put("name", d.optString("name", "documento")).put("type", mime).put("len", docB64!!.length).toString()
+            var b64 = url.substring(virgola + 1).replace(Regex("\\s"), "")
+            var nome = d.optString("name", "documento")
+            var tipo = mime
+            // Foto grandi (anche quelle salvate prima della 1.9.97): rimpicciolite qui, così il sito
+            // non deve decodificare 12+ megapixel nella pagina, che sul telefono la faceva chiudere
+            if (tipo.startsWith("image/") && !tipo.contains("svg")) {
+                piccola(b64)?.let { b64 = it; tipo = "image/jpeg"; nome = nome.substringBeforeLast('.') + ".jpg" }
+            }
+            docB64 = b64
+            JSONObject().put("name", nome).put("type", tipo).put("len", b64.length).toString()
         }
     } catch (e: Throwable) { docB64 = null; "" }
+
+    /** Base64 di una JPEG con lato massimo 1600 px, o null se la foto è già piccola o illeggibile. */
+    private fun piccola(b64: String): String? = try {
+        val byte = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+        val misure = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(byte, 0, byte.size, misure)
+        val lato = maxOf(misure.outWidth, misure.outHeight)
+        val MAX = 1600
+        if (lato <= 0 || (lato <= MAX && byte.size < 900_000)) null else {
+            var campione = 1
+            while (lato / (campione * 2) >= MAX) campione *= 2
+            val bmp0 = android.graphics.BitmapFactory.decodeByteArray(byte, 0, byte.size,
+                android.graphics.BitmapFactory.Options().apply { inSampleSize = campione })
+                ?: throw IllegalStateException("immagine non leggibile")
+            val gradi = try {
+                when (android.media.ExifInterface(java.io.ByteArrayInputStream(byte))
+                    .getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)) {
+                    android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                    android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                    android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                    else -> 0f
+                }
+            } catch (e: Exception) { 0f }
+            val scala = MAX.toFloat() / maxOf(bmp0.width, bmp0.height)
+            val m = android.graphics.Matrix().apply { if (scala < 1f) postScale(scala, scala); if (gradi != 0f) postRotate(gradi) }
+            val bmp = android.graphics.Bitmap.createBitmap(bmp0, 0, 0, bmp0.width, bmp0.height, m, true)
+            if (bmp !== bmp0) bmp0.recycle()
+            val out = java.io.ByteArrayOutputStream()
+            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, out)
+            bmp.recycle()
+            Diagnostica.aggiungi(ctx, "foto del documento rimpicciolita: lato $lato → $MAX px, ${byte.size / 1024} → ${out.size() / 1024} KB")
+            android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+        }
+    } catch (e: Throwable) {
+        Diagnostica.aggiungi(ctx, "foto del documento non rimpicciolita: ${e.message}")
+        null
+    }
 
     @JavascriptInterface
     fun docPezzo(inizio: Int, lunghezza: Int): String {
