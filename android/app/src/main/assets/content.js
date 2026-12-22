@@ -2827,7 +2827,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.107'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.108'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   /** Oggetti comuni, senza accenti né apostrofi (alcuni siti li rifiutano), da 4 a 11 lettere. */
@@ -3068,8 +3068,20 @@
     let scosse = 0;           // al massimo due per compilazione, per non allungare i tempi
     const senzaVoci = (el) => el && el.tagName === 'SELECT'
       && !Array.from(el.options).filter((o) => !isPlaceholderOption(o)).length;
+    const isEmpty = (el) => {
+      if (el.tagName === 'SELECT') return selectVuoto(el);
+      if (el.type === 'radio') return !Array.from(el.getRootNode().querySelectorAll(`input[type="radio"][name="${CSS.escape(el.name || '')}"]`)).some((r) => r.checked);
+      if (el.__crWidgetSelect) return (el.textContent || '').trim() === el.__crOrigText;
+      if (tendinaHaValore(el)) return false;   // ng-select & co.: la scelta non sta nell'input
+      return !(el.isContentEditable ? el.textContent : el.value);
+    };
+    // Campi già compilati da noi in un giro precedente su questa pagina (passo successivo del
+    // wizard rimasto sulla stessa pagina, o «Compila» premuto di nuovo): non si rifanno da capo,
+    // si lavora solo su quelli vuoti. Se l'utente svuota un campo, quello torna da compilare.
+    let saltati = 0;
     for (let i = 0; i < plan.length; i++) {
       const item = plan[i];
+      if (RIEMPITI.has(item.d.el) && item.d.el.isConnected && !isEmpty(item.d.el)) { saltati++; continue; }
       if (await fillOne(item)) {
         filled++; window.__crRiempito = true;
         if (item.d.el.tagName === 'SELECT') { selectPieni.push(item.d.el); valoriScelti.set(item.d.el, item.d.el.value); }
@@ -3085,13 +3097,6 @@
 
     // Passaggi successivi: campi comparsi DOPO (step sbloccati) e campi rimasti vuoti perché le loro
     // opzioni si caricano in ritardo (es. "Comune di nascita" che dipende dalla provincia scelta).
-    const isEmpty = (el) => {
-      if (el.tagName === 'SELECT') return selectVuoto(el);
-      if (el.type === 'radio') return !Array.from(el.getRootNode().querySelectorAll(`input[type="radio"][name="${CSS.escape(el.name || '')}"]`)).some((r) => r.checked);
-      if (el.__crWidgetSelect) return (el.textContent || '').trim() === el.__crOrigText;
-      if (tendinaHaValore(el)) return false;   // ng-select & co.: la scelta non sta nell'input
-      return !(el.isContentEditable ? el.textContent : el.value);
-    };
     const attempts = new Map(); // elemento → tentativi fatti
     plan.forEach((p) => attempts.set(p.d.el, 1));
     let plan2 = [];
@@ -3286,7 +3291,8 @@
     return {
       filled: total, uploaded, consensi, manuali: manual,
       nickname: usedCreds2 && profile.__creds ? profile.__creds.nickname : '',
-      credentials: usedCreds2 ? profile.__creds : null, credsMsg, docMsg: docMsg + consensiMsg + manualMsg
+      credentials: usedCreds2 ? profile.__creds : null, credsMsg,
+      docMsg: docMsg + consensiMsg + manualMsg + (saltati ? ` · ${saltati} già compilati: lasciati com'erano` : '')
     };
   }
 
@@ -3374,6 +3380,7 @@
     else if (daFare.length) riga1 = `⚠ Da fare a mano: ${elenco}`;
     else if (res.wizard && /ultimo passo/.test(norm(res.motivo || ''))) riga1 = '✅ Pronto: controlla e premi tu il pulsante finale';
     else if (total) riga1 = '✅ Tutto compilato';
+    else if (/già compilati/.test(res.docMsg || '')) riga1 = '✅ Già tutto compilato: nessun campo vuoto';
     else riga1 = 'Nessun campo da compilare in questa pagina';
 
     // Riga 2: numeri e versione
