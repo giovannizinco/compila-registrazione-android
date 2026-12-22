@@ -72,7 +72,8 @@ jobs:
           # Impronta SHA-256 del certificato con cui sono firmate le versioni già installate:
           # se cambia, l'APK non si installerebbe sopra quello vecchio. In quel caso ci si ferma.
           ATTESA=10a24f4c66dd6926c933389e497d0007d31afc07db9a699601235ccd26ba250d
-          TROVATA=$(keytool -printcert -jarfile android/app/build/outputs/apk/debug/app-debug.apk 2>/dev/null | grep -i 'SHA256:' | head -1 | sed 's/.*SHA256: *//; s/://g' | tr 'A-F' 'a-f')
+          APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          TROVATA=$("$APKSIGNER" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk | grep -m1 'certificate SHA-256 digest' | sed 's/.*digest: *//' | tr 'A-F' 'a-f')
           echo "Firma trovata: $TROVATA"
           if [ "$TROVATA" != "$ATTESA" ]; then
             echo "::error::La chiave nel segreto DEBUG_KEYSTORE_B64 non è quella del Mac (firma diversa): APK non pubblicato."
