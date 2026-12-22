@@ -1070,19 +1070,29 @@
     } catch (e) { return ['struttura non disponibile: ' + (e.message || e)]; }
   }
 
-  async function inviaSegnalazione(tipo, riepilogo) {
+  /**
+   * debug = rapporto di ogni passo (Modalità debug nel Profilo): parte anche senza errori e anche
+   * con le segnalazioni spente, al massimo 80 al giorno. Sempre anonimo come le segnalazioni.
+   */
+  async function inviaSegnalazione(tipo, riepilogo, debug = false) {
     try {
       const st = await chrome.storage.local.get([STORAGE_KEY, K_SEGNALATE]);
       const profilo = st[STORAGE_KEY] || {};
-      if (profilo.segnalazioni === false) return;   // spente dal Profilo
+      if (debug ? !profilo.debugPassi : profilo.segnalazioni === false) return;
       profiloPerPulizia = profilo;
       const pagina = location.hostname + location.pathname;
-      // lo stesso problema sullo stesso sito parte una volta al giorno
       const oggi = new Date().toISOString().slice(0, 10);
-      const chiave = `${pagina}|${tipo}|${String(riepilogo).slice(0, 80)}`;
       const inviate = Object.fromEntries(Object.entries(st[K_SEGNALATE] || {}).filter(([, d]) => d === oggi));
-      if (inviate[chiave]) return;
-      inviate[chiave] = oggi;
+      if (debug) {
+        // ogni passo è un rapporto a sé; tetto giornaliero per non riempire il foglio
+        if (Object.keys(inviate).filter((k) => k.startsWith('debug|')).length >= 80) return;
+        inviate[`debug|${Date.now()}`] = oggi;
+      } else {
+        // lo stesso problema sullo stesso sito parte una volta al giorno
+        const chiave = `${pagina}|${tipo}|${String(riepilogo).slice(0, 80)}`;
+        if (inviate[chiave]) return;
+        inviate[chiave] = oggi;
+      }
       await chrome.storage.local.set({ [K_SEGNALATE]: inviate });
 
       const diagnostica = testoReport().split('\n')
@@ -1094,6 +1104,9 @@
         dove: (typeof CRBridge !== 'undefined' && CRBridge) ? 'app' : 'chrome',
         quando: new Date().toISOString(),
         tipo,
+        debug: debug || undefined,
+        // identificativo della sessione di registrazione: unisce i passi dello stesso giro
+        giro: debug ? (window.__crGiroDebug ||= Math.random().toString(36).slice(2, 8)) : undefined,
         pagina,
         titolo: anonimo(document.title || '').slice(0, 80),
         riepilogo: anonimo(riepilogo).slice(0, 400),
@@ -2685,7 +2698,7 @@
 
   // Simboli accettati praticamente ovunque (molti siti ADM vietano @ # $ % &)
   // Unici caratteri speciali ammessi dai siti ADM (quelli con @ # $ % & vengono rifiutati).
-  const VERSIONE_MOTORE = '1.9.93'; // da tenere allineata a manifest.json
+  const VERSIONE_MOTORE = '1.9.94'; // da tenere allineata a manifest.json
   const SAFE_SYMBOLS = '!.,:;?+-';
 
   /** Oggetti comuni, senza accenti né apostrofi (alcuni siti li rifiutano), da 4 a 11 lettere. */
@@ -3248,6 +3261,7 @@
     // Nell'app Android il problema viene segnalato anche fuori dalla pagina, con un avviso di sistema
     // ⚠ / ⛔ (escluso «già registrati» e «fermato da te», che non sono difetti del motore)
     if (/^[⚠⛔]/.test(riga1) && !/già registrat|fermato da te|captcha/i.test(riga1)) inviaSegnalazione('riepilogo', riga1);
+    inviaSegnalazione('debug fine', riga1 + (res && res.motivo ? ' · motivo: ' + res.motivo : ''), true);
     try {
       if (typeof CRBridge !== 'undefined' && CRBridge) {
         if ((daFare.length || blocco) && CRBridge.reportProblem) CRBridge.reportProblem(riga1.replace(/^[⚠⛔]\s*/, ''));
@@ -3905,6 +3919,13 @@
       const res = await run();
       ultimo = res || {};
       filled += res.filled || 0;
+      // Modalità debug: rapporto di questo passo (struttura, compilati, errori del sito), senza valori
+      try {
+        const err = rilevaErrori();
+        const vuoti = campiObbligatoriVuoti().map((el) => nomeBreve(el) || 'campo').slice(0, 8);
+        inviaSegnalazione(`debug passo ${i + 1}`, `compilati ${res.filled || 0}` + (vuoti.length ? ` · vuoti: ${vuoti.join(', ')}` : '')
+          + (err.tutti ? ` · errori: ${err.campi.map((c) => `${c.campo} «${c.testo}»`).concat(err.avvisi).join(' | ')}` : ''), true);
+      } catch (_) {}
       if (!campiObbligatoriVuoti().length) schedeOk++;
       if (i === maxPassi) { motivo = 'raggiunto il limite di step'; break; }
       // Prima di premere "Avanti": captcha, errori del sito, codice SMS, bonus, campi vuoti
