@@ -11,8 +11,8 @@ android {
         applicationId = "it.andrea.compilaregistrazione"
         minSdk = 26
         targetSdk = 34
-        versionCode = 12012
-        versionName = "1.9.111"
+        versionCode = 12013
+        versionName = "1.9.112"
         // GeckoView porta il motore nativo di Firefox: solo i telefoni a 64 bit, per non far
         // diventare l'APK enorme (con tutte le architetture supererebbe i 200 MB)
         ndk { abiFilters += listOf("arm64-v8a") }

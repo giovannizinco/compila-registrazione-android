@@ -57,6 +57,32 @@ class GeckoActivity : AppCompatActivity() {
     private lateinit var progress: ProgressBar
     private val session = GeckoSession()
     private var porta: WebExtension.Port? = null
+    // Stato del motore Firefox, mostrato toccando la 🦊 e mandato nelle segnalazioni
+    private var statoEstensione = "in caricamento"
+    private var messaggiRicevuti = 0
+    private var ultimoErroreMotore = ""
+    private val segnalati = mutableSetOf<String>()
+
+    /** Segnalazione anonima (una per tipo a sessione): solo stato tecnico, nessun dato del profilo. */
+    private fun segnalaGecko(tipo: String, dettaglio: String) {
+        if (!segnalati.add(tipo)) return
+        Diagnostica.aggiungi(this, "motore Firefox: $tipo · $dettaglio")
+        Thread {
+            try {
+                val prof = JSONObject(Store.readKeys(this, "[\"autofillProfile\"]")).optJSONObject("autofillProfile")
+                if (prof != null && prof.has("segnalazioni") && !prof.optBoolean("segnalazioni", true)) return@Thread
+                val u = Uri.parse(urlAttuale)
+                val v = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "" } catch (e: Exception) { "" }
+                val j = JSONObject().put("v", v).put("dove", "app-firefox").put("quando", java.time.Instant.now().toString())
+                    .put("tipo", "firefox: $tipo").put("pagina", (u.host ?: "") + (u.path ?: ""))
+                    .put("riepilogo", dettaglio.take(300))
+                    .put("stato", "estensione: $statoEstensione · porta: ${if (porta != null) "collegata" else "no"} · messaggi: $messaggiRicevuti")
+                    .put("gecko", org.mozilla.geckoview.BuildConfig.MOZILLA_VERSION)
+                    .put("telefono", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL + " · Android " + android.os.Build.VERSION.RELEASE)
+                JsBridge.invia(this, JsBridge.MODULO, JsBridge.CAMPO + "=" + java.net.URLEncoder.encode(j.toString(), "UTF-8"))
+            } catch (e: Throwable) {}
+        }.start()
+    }
     private var urlAttuale: String = ""
     private var puoTornare = false
     private val prefs by lazy { getSharedPreferences("gecko", MODE_PRIVATE) }
@@ -105,12 +131,14 @@ class GeckoActivity : AppCompatActivity() {
 
         // Estensione interna: ponte fra content.js e l'archivio dell'app
         rt.webExtensionController.ensureBuiltIn("resource://android/assets/gecko/", ID_EST).accept({ ext ->
-            if (ext == null) return@accept
+            if (ext == null) { statoEstensione = "nulla"; segnalaGecko("estensione assente", "ensureBuiltIn ha restituito null"); return@accept }
             estensione = ext
+            statoEstensione = "caricata (${ext.metaData.version})"
             session.webExtensionController.setMessageDelegate(ext, Messaggi(), "cr")
             caricaIniziale()
         }, { e ->
-            Diagnostica.aggiungi(this, "motore Firefox: estensione non caricata: ${e?.message}")
+            statoEstensione = "errore: ${e?.message}"
+            segnalaGecko("estensione non caricata", "${e?.javaClass?.simpleName}: ${e?.message}")
             Toast.makeText(this, "⚠ Motore Firefox: compilazione non disponibile (${e?.message})", Toast.LENGTH_LONG).show()
             caricaIniziale()
         })
@@ -169,7 +197,13 @@ class GeckoActivity : AppCompatActivity() {
             setOnClickListener {
                 AlertDialog.Builder(this@GeckoActivity)
                     .setTitle("Motore Firefox")
-                    .setMessage("Stai usando il motore di Firefox (GeckoView), con una scheda sola per tenere bassa la memoria.\n\nPer tornare al motore di serie (Chrome) apri il Profilo e cambia «Motore del browser».")
+                    .setMessage("Stai usando il motore di Firefox (GeckoView ${org.mozilla.geckoview.BuildConfig.MOZILLA_VERSION}), con una scheda sola per tenere bassa la memoria.\n\n" +
+                        "Stato del motore di compilazione:\n" +
+                        "• estensione: $statoEstensione\n" +
+                        "• pagina collegata: ${if (porta != null) "sì" else "no"}\n" +
+                        "• messaggi dalla pagina: $messaggiRicevuti\n" +
+                        (if (ultimoErroreMotore.isNotBlank()) "• ultimo errore: $ultimoErroreMotore\n" else "") +
+                        "\nPer tornare al motore di serie (Chrome) apri il Profilo e cambia «Motore del browser».")
                     .setPositiveButton("Apri il Profilo") { _, _ -> startActivity(Intent(this@GeckoActivity, ProfileActivity::class.java)) }
                     .setNegativeButton("Chiudi", null).show()
             }
@@ -198,11 +232,13 @@ class GeckoActivity : AppCompatActivity() {
     private fun comando(cmd: String) {
         val p = porta
         if (p == null) {
-            Toast.makeText(this, "Aspetta che la pagina finisca di caricarsi e riprova", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "⚠ Il motore non è collegato alla pagina (estensione: $statoEstensione). Tocca 🦊 per i dettagli.", Toast.LENGTH_LONG).show()
+            segnalaGecko("compila senza collegamento", "comando $cmd: nessuna porta dalla pagina")
             return
         }
         try { p.postMessage(JSONObject().put("cmd", cmd)) } catch (e: Exception) {
             Toast.makeText(this, "Ricarica la pagina e riprova", Toast.LENGTH_SHORT).show()
+            segnalaGecko("invio comando fallito", "${e.javaClass.simpleName}: ${e.message}")
         }
     }
 
@@ -218,7 +254,13 @@ class GeckoActivity : AppCompatActivity() {
     private inner class Messaggi : WebExtension.MessageDelegate {
         override fun onMessage(nativeApp: String, message: Any, sender: WebExtension.MessageSender): GeckoResult<Any>? {
             val m = message as? JSONObject ?: return null
+            messaggiRicevuti++
             return when (m.optString("op")) {
+                "errore" -> {
+                    ultimoErroreMotore = m.optString("t").take(300)
+                    segnalaGecko("errore nella pagina", ultimoErroreMotore)
+                    GeckoResult.fromValue(JSONObject())
+                }
                 "get" -> {
                     val chiavi = m.optJSONArray("keys")
                     val testo = if (chiavi == null) Store.readAll(this@GeckoActivity) else Store.readKeys(this@GeckoActivity, chiavi.toString())
@@ -252,6 +294,7 @@ class GeckoActivity : AppCompatActivity() {
 
         override fun onConnect(port: WebExtension.Port) {
             porta = port
+            Diagnostica.aggiungi(this@GeckoActivity, "motore Firefox: pagina collegata (${Uri.parse(urlAttuale).host})")
             port.setDelegate(object : WebExtension.PortDelegate {
                 override fun onPortMessage(message: Any, p: WebExtension.Port) {}
                 override fun onDisconnect(p: WebExtension.Port) { if (porta === p) porta = null }

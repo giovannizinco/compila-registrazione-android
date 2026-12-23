@@ -58,6 +58,13 @@
     tabs: { query: () => Promise.resolve([]), sendMessage: () => Promise.reject(new Error('n/d')), create: () => Promise.resolve({}) }
   };
 
+  // Errori del motore in questa pagina: all'app (diagnostica), solo il messaggio tecnico
+  const errore = (t) => { try { nativo({ op: 'errore', t: String(t).slice(0, 300) }).catch(() => {}); } catch (_) {} };
+  window.addEventListener('error', (e) => { if (e && e.filename && /moz-extension|content\.js|ponte\.js/.test(e.filename)) errore(`${e.message} @${String(e.filename).split('/').pop()}:${e.lineno}`); });
+  window.addEventListener('unhandledrejection', (e) => { const r = e && e.reason; if (r && /storage|nativ|Native/i.test(String(r.message || r))) errore('promessa: ' + (r.message || r)); });
+  // segnale di vita: il ponte è partito in questa pagina
+  if (window === window.top) nativo({ op: 'log', t: 'ponte attivo su ' + location.host }).catch((e) => {});
+
   // Le stesse funzioni del ponte della WebView usate dal motore (qui senza risposta: si inviano e basta)
   const invia = (msg) => { try { nativo(msg).catch(() => {}); } catch (_) {} };
   globalThis.CRBridge = {
@@ -78,6 +85,7 @@
         if (m.versione) globalThis.__crVersioneApp = m.versione;
         if (m.cmd) document.dispatchEvent(new CustomEvent('cr-autofill-cmd', { detail: m.cmd }));
       });
-    } catch (_) {}
+      porta.onDisconnect.addListener(() => errore('porta chiusa: ' + ((porta.error && porta.error.message) || '')));
+    } catch (e) { errore('connectNative: ' + (e && e.message)); }
   }
 })();
