@@ -81,15 +81,61 @@
   const lista = (j) => Array.isArray(j) ? j
     : (j && (j.data || j.items || j.results || j.identities || j.accounts || j.bookmakers)) || (j && Object.values(j).find(Array.isArray)) || [];
 
-  async function chiama(token, percorso) {
+  async function chiamaUna(token, url) {
     let r;
     try {
-      r = await fetch(API + percorso, { headers: { Authorization: 'Bearer ' + token, Accept: 'application/json' } });
+      r = await fetch(url, { headers: { Authorization: 'Bearer ' + token, Accept: 'application/json' } });
     } catch (_) { throw new Error('BetTools non raggiungibile: controlla la connessione'); }
     if (r.status === 401 || r.status === 403) throw new Error('Chiave API non valida o scaduta: creane una nuova su BetTools');
     if (r.status === 429) throw new Error('Troppe richieste a BetTools: riprova tra un minuto');
     if (!r.ok) throw new Error(`BetTools ha risposto con errore ${r.status}`);
-    return lista(await r.json());
+    return r.json();
+  }
+
+  /** Indirizzo della pagina successiva, se la risposta è divisa in pagine (cursore, numero o offset). */
+  function paginaDopo(url, j, letti, pagina) {
+    if (!j || Array.isArray(j)) return null;
+    const m = j.meta || j.pagination || {};
+    const conParam = (k, v) => { const u = new URL(url); u.searchParams.set(k, v); return u.toString(); };
+    const prossimo = j.next || (j.links && j.links.next) || m.next;
+    if (typeof prossimo === 'string' && prossimo) return /^https?:/.test(prossimo) ? prossimo : new URL(prossimo, API + '/').toString();
+    const cursore = j.nextCursor || j.next_cursor || m.nextCursor || m.next_cursor || (j.cursor && j.cursor.next);
+    if (cursore) return conParam('cursor', cursore);
+    const piu = j.hasMore ?? j.has_more ?? m.hasMore ?? m.has_more;
+    const totale = j.total ?? j.totalCount ?? m.total ?? m.totalCount;
+    if (piu === true || (typeof totale === 'number' && totale > letti)) {
+      if ('offset' in j || 'offset' in m) return conParam('offset', letti);
+      return conParam('page', (j.page || m.page || pagina) + 1);
+    }
+    return null;
+  }
+
+  /** Tutti gli elementi, anche se BetTools li manda a pagine (prima si leggeva solo la prima). */
+  async function chiama(token, percorso) {
+    let url = API + percorso;
+    let j = await chiamaUna(token, url);
+    const tutti = [...lista(j)];
+    const visti = new Set(tutti.map((x) => x && x.id));
+    for (let pagina = 1; pagina < 60; pagina++) {
+      const dopo = paginaDopo(url, j, tutti.length, pagina);
+      if (!dopo) break;
+      url = dopo;
+      j = await chiamaUna(token, url);
+      const nuovi = lista(j).filter((x) => !(x && x.id && visti.has(x.id)));
+      if (!nuovi.length) break;
+      nuovi.forEach((x) => { tutti.push(x); visti.add(x && x.id); });
+    }
+    return tutti;
+  }
+
+  /** Conto chiuso, archiviato o limitato (stato, limitazioni o tag «chiuso»/«limitato»/«bannato»). */
+  function bloccoDi(c) {
+    const tag = (c.tags || []).map((t) => (typeof t === 'string' ? t : (t && (t.name || t.label)) || '')).join(' ').toLowerCase();
+    const lim = (c.restrictions || []).map((r) => ({ sports: 'sport', bonus: 'bonus', casino: 'casinò' }[r] || r));
+    if (c.status === 'closed' || c.closedAt || /chius|bann/.test(tag)) return { tipo: 'chiuso', testo: 'chiuso' };
+    if (c.archivedAt || c.status === 'archived') return { tipo: 'chiuso', testo: 'archiviato' };
+    if (lim.length || /limit/.test(tag) || (c.status && c.status !== 'active')) return { tipo: 'limitato', testo: 'limitato' + (lim.length ? ': ' + lim.join(', ') : '') };
+    return null;
   }
 
   /** Persona → bookmaker che le mancano. */
@@ -103,12 +149,19 @@
       return true;
     }).sort((a, b) => a.name.localeCompare(b.name, 'it'));
     const ha = new Map();
+    const bloccati = new Map();   // persona → conti chiusi/limitati (già registrata: non va rifatta)
+    const nomeBk = new Map(catalogo.map((b) => [b.id, b.name]));
     for (const c of conti) {
       const id = c.identityId || (c.identity && c.identity.id);
       const bk = c.bookmakerId || (c.bookmaker && c.bookmaker.id);
       if (!id || !bk) continue;
       if (!ha.has(id)) ha.set(id, new Set());
       ha.get(id).add(bk);
+      const b = bloccoDi(c);
+      if (b) {
+        if (!bloccati.has(id)) bloccati.set(id, []);
+        bloccati.get(id).push({ nome: c.bookmakerName || nomeBk.get(bk) || c.displayName || 'Bookmaker', ...b });
+      }
     }
     return persone
       .filter((p) => p.status !== 'archived' && !p.archivedAt)
@@ -117,7 +170,8 @@
         return {
           id: p.id,
           nome: p.label || p.name || 'Senza nome',
-          mancano: siti.filter((b) => !gia.has(b.id)).map((b) => ({ nome: b.name, slug: b.slug, url: REG[b.slug] || null }))
+          mancano: siti.filter((b) => !gia.has(b.id)).map((b) => ({ nome: b.name, slug: b.slug, url: REG[b.slug] || null })),
+          bloccati: (bloccati.get(p.id) || []).sort((a, b) => a.tipo.localeCompare(b.tipo) || a.nome.localeCompare(b.nome, 'it'))
         };
       });
   }
@@ -144,7 +198,9 @@
     if (!p) { stato('Nessuna persona su BetTools.'); return; }
     const box = $('btLista');
     box.replaceChildren();
-    if (!p.mancano.length) { stato(`✅ ${p.nome} è registrato su tutti i bookmaker del catalogo.`); return; }
+    const bloccati = p.bloccati || [];
+    if (!p.mancano.length && !bloccati.length) { stato(`✅ ${p.nome} è registrato su tutti i bookmaker del catalogo.`); return; }
+    if (!p.mancano.length) stato(`✅ ${p.nome} è registrato su tutti i bookmaker del catalogo.`);
     for (const b of p.mancano) {
       const riga = document.createElement('button');
       riga.type = 'button';
@@ -156,8 +212,23 @@
       riga.addEventListener('click', () => apri(b.url || 'https://www.google.com/search?q=' + encodeURIComponent(b.nome + ' registrazione')));
       box.appendChild(riga);
     }
+    // Già registrata ma con il conto chiuso o limitato: non è da rifare, si segnala a parte
+    if (bloccati.length) {
+      const t = document.createElement('p');
+      t.className = 'bt-titolo-bloccati';
+      t.textContent = `Già registrato · chiusi o limitati (${bloccati.length})`;
+      box.appendChild(t);
+      for (const b of bloccati) {
+        const riga = document.createElement('div');
+        riga.className = 'bt-sito bt-bloccato bt-' + b.tipo;
+        riga.innerHTML = '<span></span><small></small>';
+        riga.firstChild.textContent = b.nome;
+        riga.lastChild.textContent = (b.tipo === 'chiuso' ? '⛔ ' : '⚠️ ') + b.testo;
+        box.appendChild(riga);
+      }
+    }
     const quando = new Date(dati.quando);
-    $('btInfo').textContent = `${p.mancano.length} da registrare · aggiornato ${quando.toLocaleDateString('it-IT')} ${quando.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })}`;
+    $('btInfo').textContent = `${p.mancano.length} da registrare${bloccati.length ? ` · ${bloccati.length} chiusi/limitati` : ''} · aggiornato ${quando.toLocaleDateString('it-IT')} ${quando.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })}`;
   }
 
   function riempiPersone(scelta) {
