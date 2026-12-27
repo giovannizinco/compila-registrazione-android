@@ -150,7 +150,7 @@
     }).sort((a, b) => a.name.localeCompare(b.name, 'it'));
     const ha = new Map();
     const bloccati = new Map();   // persona → conti chiusi/limitati (già registrata: non va rifatta)
-    const nomeBk = new Map(catalogo.map((b) => [b.id, b.name]));
+    const perId = new Map(catalogo.map((b) => [b.id, b]));
     for (const c of conti) {
       const id = c.identityId || (c.identity && c.identity.id);
       const bk = c.bookmakerId || (c.bookmaker && c.bookmaker.id);
@@ -160,7 +160,8 @@
       const b = bloccoDi(c);
       if (b) {
         if (!bloccati.has(id)) bloccati.set(id, []);
-        bloccati.get(id).push({ nome: c.bookmakerName || nomeBk.get(bk) || c.displayName || 'Bookmaker', ...b });
+        const cat = perId.get(bk) || {};
+        bloccati.get(id).push({ nome: c.bookmakerName || cat.name || c.displayName || 'Bookmaker', slug: cat.slug, url: REG[cat.slug] || null, ...b });
       }
     }
     return persone
@@ -199,36 +200,48 @@
     const box = $('btLista');
     box.replaceChildren();
     const bloccati = p.bloccati || [];
+    const chiusi = bloccati.filter((b) => b.tipo === 'chiuso');
+    const limitati = bloccati.filter((b) => b.tipo !== 'chiuso');
     if (!p.mancano.length && !bloccati.length) { stato(`✅ ${p.nome} è registrato su tutti i bookmaker del catalogo.`); return; }
-    if (!p.mancano.length) stato(`✅ ${p.nome} è registrato su tutti i bookmaker del catalogo.`);
-    for (const b of p.mancano) {
-      const riga = document.createElement('button');
-      riga.type = 'button';
-      riga.className = 'bt-sito';
-      riga.title = b.url || 'Pagina non nota: cercalo sul web';
-      riga.innerHTML = '<span></span><small></small>';
-      riga.firstChild.textContent = b.nome;
-      riga.lastChild.textContent = b.url ? 'Registrati →' : 'Cerca →';
-      riga.addEventListener('click', () => apri(b.url || 'https://www.google.com/search?q=' + encodeURIComponent(b.nome + ' registrazione')));
-      box.appendChild(riga);
-    }
-    // Già registrata ma con il conto chiuso o limitato: non è da rifare, si segnala a parte
-    if (bloccati.length) {
+    // Da registrare: quelli che mancano, poi quelli con il conto chiuso o limitato (si possono
+    // rifare), segnati con ⛔ / ⚠️
+    const riga = (b, blocco) => {
+      const r = document.createElement('button');
+      r.type = 'button';
+      r.className = 'bt-sito' + (blocco ? ' bt-bloccato bt-' + blocco.tipo : '');
+      r.title = b.url || 'Pagina non nota: cercalo sul web';
+      r.innerHTML = '<span></span><small></small>';
+      r.firstChild.textContent = b.nome;
+      if (blocco) {
+        const et = document.createElement('em');
+        et.className = 'bt-etichetta';
+        et.textContent = (blocco.tipo === 'chiuso' ? '⛔ ' : '⚠️ ') + blocco.testo;
+        r.firstChild.appendChild(et);
+      }
+      r.lastChild.textContent = b.url ? 'Registrati →' : 'Cerca →';
+      r.addEventListener('click', () => apri(b.url || 'https://www.google.com/search?q=' + encodeURIComponent(b.nome + ' registrazione')));
+      box.appendChild(r);
+    };
+    // chiusi: si possono rifare → tra i da registrare, segnati ⛔
+    p.mancano.forEach((b) => riga(b, null));
+    chiusi.forEach((b) => riga(b, b));
+    // limitati: il conto è ancora aperto, non si rifà → solo segnalati, a parte
+    if (limitati.length) {
       const t = document.createElement('p');
       t.className = 'bt-titolo-bloccati';
-      t.textContent = `Già registrato · chiusi o limitati (${bloccati.length})`;
+      t.textContent = `Già registrato · conto limitato (${limitati.length})`;
       box.appendChild(t);
-      for (const b of bloccati) {
-        const riga = document.createElement('div');
-        riga.className = 'bt-sito bt-bloccato bt-' + b.tipo;
-        riga.innerHTML = '<span></span><small></small>';
-        riga.firstChild.textContent = b.nome;
-        riga.lastChild.textContent = (b.tipo === 'chiuso' ? '⛔ ' : '⚠️ ') + b.testo;
-        box.appendChild(riga);
+      for (const b of limitati) {
+        const r = document.createElement('div');
+        r.className = 'bt-sito bt-bloccato bt-limitato bt-info';
+        r.innerHTML = '<span></span><small></small>';
+        r.firstChild.textContent = b.nome;
+        r.lastChild.textContent = '⚠️ ' + b.testo;
+        box.appendChild(r);
       }
     }
     const quando = new Date(dati.quando);
-    $('btInfo').textContent = `${p.mancano.length} da registrare${bloccati.length ? ` · ${bloccati.length} chiusi/limitati` : ''} · aggiornato ${quando.toLocaleDateString('it-IT')} ${quando.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })}`;
+    $('btInfo').textContent = `${p.mancano.length + chiusi.length} da registrare${chiusi.length ? ` (${chiusi.length} con conto chiuso)` : ''}${limitati.length ? ` · ${limitati.length} ${limitati.length === 1 ? "limitato" : "limitati"}` : ''} · aggiornato ${quando.toLocaleDateString('it-IT')} ${quando.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })}`;
   }
 
   function riempiPersone(scelta) {
@@ -236,7 +249,7 @@
     sel.replaceChildren(...dati.persone.map((p) => {
       const o = document.createElement('option');
       o.value = p.id;
-      o.textContent = `${p.nome} (${p.mancano.length})`;
+      o.textContent = `${p.nome} (${p.mancano.length + (p.bloccati || []).filter((b) => b.tipo === 'chiuso').length})`;
       return o;
     }));
     if (scelta && dati.persone.some((p) => p.id === scelta)) sel.value = scelta;
